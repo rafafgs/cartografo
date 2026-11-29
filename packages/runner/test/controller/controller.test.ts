@@ -694,3 +694,24 @@ test('t638 AT29 — a job with a dispatch_hold costs no lease request; the next 
   assert.deepEqual(leasesAskedFor, [2], 'no POST /v1/leases named the held job');
   assert.deepEqual(dispatched, [2]);
 });
+
+/* -------------------------------------------------------------------------- */
+/* t1534 — the default beat never outgrows the presence window.                */
+/* -------------------------------------------------------------------------- */
+
+test('t1534 AT15 — the default heartbeat interval is ttl/3, capped at 60s; an explicit one is kept', async () => {
+  const { Controller } = await loadController();
+
+  const intervalOf = (ttlSeconds: number, heartbeatIntervalMs?: number): number =>
+    new Controller({
+      ...BASE_OPTIONS,
+      ttlSeconds,
+      heartbeatIntervalMs,
+      client: {} as ClientModule.ControlPlaneClient,
+      dispatch: async () => ({ blocked: false }),
+    }).heartbeatIntervalMs;
+
+  assert.equal(intervalOf(60), 20_000);
+  assert.equal(intervalOf(900), 60_000);
+  assert.equal(intervalOf(900, 120_000), 120_000);
+});

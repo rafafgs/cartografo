@@ -209,11 +209,26 @@ export interface Draft {
   updated_at: string;
 }
 
+/**
+ * What a runner declares it serves (t1534). Redeclared here and never imported
+ * from the core: the runner only speaks to the API (D1).
+ */
+export interface RunnerServes {
+  /** `true` only for `--all-projects`. */
+  all: boolean;
+  /** The whole selection, ascending; under `all`, the latest project listing. */
+  project_ids: number[];
+  /** Members of `project_ids` this runner currently cannot serve, ascending. */
+  skipped_project_ids: number[];
+}
+
 /** A paired runner. */
 export interface Runner {
   id: string;
   name: string | null;
   registered_at: string;
+  /** Absent from a control plane older than t1534; `null` if never declared. */
+  serves?: RunnerServes | null;
 }
 
 /**
@@ -463,12 +478,29 @@ export class ControlPlaneClient {
    *
    * @param id Identity the runner declares.
    * @param name Readable name, optional.
+   * @param serves What this runner serves, optional (t1534). An absent value
+   *   keeps whatever the server already stores.
    * @returns The runner as it was registered.
    */
-  async registerRunner(id: string, name?: string): Promise<Runner> {
-    const body = name === undefined ? { id } : { id, name };
-    const { runner } = await this.#post<{ runner: Runner }>('/v1/runners', body);
+  async registerRunner(id: string, name?: string, serves?: RunnerServes): Promise<Runner> {
+    // `JSON.stringify` drops an `undefined` key, so absent stays absent.
+    const { runner } = await this.#post<{ runner: Runner }>('/v1/runners', { id, name, serves });
     return runner;
+  }
+
+  /**
+   * Declares what this runner serves, outside the per-loop refresh (t1534).
+   *
+   * The same route and the same write as {@link ControlPlaneClient.registerRunner},
+   * under its own name because the two are sent for different reasons: that one
+   * once per loop turn, this one when the value changed before a pass.
+   *
+   * @param id Identity of the runner.
+   * @param serves The current value.
+   * @returns The runner as it now stands.
+   */
+  async declareServes(id: string, serves: RunnerServes): Promise<Runner> {
+    return await this.registerRunner(id, undefined, serves);
   }
 
   /**

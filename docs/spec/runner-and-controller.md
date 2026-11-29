@@ -23,7 +23,7 @@ answer.
 
 | Entity | What it is | Does it change? |
 |---|---|---|
-| `runner` | The **identity** of an INSTALLATION that executes work — a host and a directory, stable across restarts (t491). | The name, and its liveness: `status` and `last_seen_at`. |
+| `runner` | The **identity** of an INSTALLATION that executes work — a host and a directory, stable across restarts (t491). | The name, what it declares it serves (`serves`), and its liveness: `status` and `last_seen_at`. |
 | `lease` | A runner's **temporary right** over a job, with a deadline of its own. | The status, the deadline and the heartbeat/end stamps. |
 
 ```sql
@@ -32,7 +32,8 @@ CREATE TABLE runner (
   name          TEXT,
   registered_at TEXT NOT NULL,
   status        TEXT NOT NULL DEFAULT 'active',  -- 'active' | 'retired' (t491)
-  last_seen_at  TEXT NOT NULL DEFAULT ''
+  last_seen_at  TEXT NOT NULL DEFAULT '',
+  serves        TEXT                             -- JSON, NULL if never declared (t1534)
 );
 
 CREATE TABLE lease (
@@ -189,7 +190,7 @@ lease granted
         ↓
 arms the periodic heartbeat  ─────────────┐
         ↓                                 │ POST /v1/leases/:id/heartbeats
-   despachar(trabalhoId)                  │ every ttl/3
+   despachar(trabalhoId)                  │ every min(ttl/3, 60s)
         ↓ (resolves OR rejects)  ◀────────┘
 stop the heartbeat + POST /v1/leases/:id/liberacoes
         ↓ (resolved blocked: try the next candidate, in the SAME pass)
@@ -221,10 +222,14 @@ one and automatic — the lease expires on the server and the job goes back to t
 queue. Aborting the session on the first failure would trade a network hiccup for
 lost work. The error stays visible in `ultimoErroDeHeartbeat`.
 
-**The default interval is `ttl/3`**, that is, room for two missed beats before
-the server gives the runner up for dead. Whoever passes an explicit
-`intervaloHeartbeatMs` takes on the arithmetic: an interval longer than the TTL
-lets the lease itself expire underneath the dispatch.
+**The default interval is the smaller of `ttl/3` and 60 s** (t1534). A third of
+the TTL leaves room for two missed beats before the server gives the runner up
+for dead; the 60 s cap keeps a large `--lease-ttl-seconds` from spacing the
+beats wider than the 180 s window in which `GET /v1/runners` (§5) still lists a
+runner, because during a session the heartbeat is all the server hears from it.
+Whoever passes an explicit `intervaloHeartbeatMs` takes on the arithmetic, and
+it is honoured as given: an interval longer than the TTL lets the lease itself
+expire underneath the dispatch.
 
 `despachar` is an **injected callback** and is the only seam with the
 [`EngineAdapter`](../formats/engine-adapter.md): this layer opens no
@@ -286,6 +291,19 @@ is kept.
 
 **Engine facts are per engine.** One adapter, one model catalog and one MCP
 discovery per distinct engine name, shared by the projects on it.
+
+**What it serves is declared** (t1534; the `serves` of §5). `all` is true only
+for `--all-projects`; `project_ids` is the whole selection — under `all`, the
+latest successful listing, and `[]` before the first one;
+`skipped_project_ids` are the members it currently cannot serve. The value goes
+on the pairing call and on every per-loop refresh, and also BEFORE a pass
+whenever it differs from the last one the control plane accepted, including
+before the first pass: a first session can last hours. A send that fails writes
+one stderr line and is retried at the next opportunity. **Neither the skips nor
+the project listing is refreshed while a session runs**, so the published value
+is the one from before that pass. A single-project runner declares
+`{all: false, project_ids: [N], skipped_project_ids: []}` on its pairing call
+and on every refresh.
 
 **One probe per runner.** The control plane stores one probe per runner,
 latest wins. A multi-project runner reports the workspace of its lowest served
@@ -896,7 +914,7 @@ built.
 | Deadline | Default | Who configures it |
 |---|---|---|
 | Any call to the control plane | 30 s | `--request-timeout-ms` |
-| A heartbeat beat | the heartbeat's own interval (`ttl/3`) | derived, not configurable |
+| A heartbeat beat | the heartbeat's own interval (the smaller of `ttl/3` and 60 s) | derived, not configurable |
 
 The heartbeat has a shorter deadline because it has a natural window: whoever
 arms it knows how often the next beat falls due, and a beat still in the air when
@@ -1047,12 +1065,12 @@ credential does not reach them (t1340 left `RUNNER_SURFACE` untouched).
 
 | Method | Route | Who calls | What it does |
 |---|---|---|---|
-| `POST` | `/v1/runners` | operator | Pairs a runner. `201` the first time — with `token`, the runner's credential, returned exactly once —, `200` (idempotent) with `token: null` if the `id` already exists. |
-| `GET` | `/v1/runners` | operator | Lists the fleet with each runner's health: `active_leases`, `last_heartbeat` (the largest `heartbeat_at` of **any** lease it ever had) and `last_expiration` (`{job_id, expires_at, expiration_reason}` of the last one that ran out, or `null`). All derived from the `lease` table. Since t401 each row also carries `probe`: the machine's latest self-report, or `null` if it never sent one. Since t491 it lists the PRESENT fleet and not every row ever paired — `status = 'active'` and `last_seen_at` within 180 seconds, computed in the query and never by a sweep. The runner refreshes `last_seen_at` by re-calling `POST /v1/runners` once per loop iteration; `GET /v1/runners/:id`-shaped reads (`/probes`, `/rechecks`, pairing) are deliberately NOT filtered, so a machine that went quiet is revived by its next call instead of meeting a false `404`. |
+| `POST` | `/v1/runners` | operator | Pairs a runner. `201` the first time — with `token`, the runner's credential, returned exactly once —, `200` (idempotent) with `token: null` if the `id` already exists. Body `{id, name?, serves?}`, where `serves` is `{all, project_ids, skipped_project_ids}` — a boolean and two lists of positive integers, all three keys required, stored sorted and de-duplicated, ids not checked for existence (t1534). A `serves` that is absent or `null` keeps the stored value; any other replaces it. Anything malformed is `400 invalid_serves` and nothing is written. Every runner row the API returns carries `serves`, `null` for a runner that never declared it. |
+| `GET` | `/v1/runners` | operator | Lists the fleet with each runner's health: `active_leases`, `last_heartbeat` (the largest `heartbeat_at` of **any** lease it ever had) and `last_expiration` (`{job_id, expires_at, expiration_reason}` of the last one that ran out, or `null`). All derived from the `lease` table. Since t401 each row also carries `probe`: the machine's latest self-report, or `null` if it never sent one. Since t491 it lists the PRESENT fleet and not every row ever paired — `status = 'active'` and `last_seen_at` within 180 seconds, computed in the query and never by a sweep. The runner refreshes `last_seen_at` by re-calling `POST /v1/runners` once per loop iteration; since t1534 a granted lease and an accepted heartbeat refresh it too, in the lease's own transaction, so a runner holding a session stays listed while its beats arrive. That refresh never moves the stamp backwards and never changes `status`; a release, a refused grant and an expiry do not refresh it. Each row also carries `serves` (t1534), and the rule for reading it is: **a runner serves project P when `serves` is not null, P is not in `skipped_project_ids`, and (`all` is true or P is in `project_ids`).** `GET /v1/runners/:id`-shaped reads (`/probes`, `/rechecks`, pairing) are deliberately NOT filtered, so a machine that went quiet is revived by its next call instead of meeting a false `404`. |
 | `POST` | `/v1/runners/:id/revocations` | operator | Revokes every live credential of that runner. `200 {revoked: <how many>}`, including `0`: calling again is not an error. |
 | `POST` | `/v1/runners/:id/retirements` | runner or operator | Says that this machine is stopping: `status = 'retired'`, so it leaves `GET /v1/runners` at once instead of after the liveness deadline. `200 {runner}`, and `200` again on the second call — a stop reported twice is not an error. `404 unknown_runner` for an id nobody paired. Scoped in the handler like `/probes`: another runner's `:id` is `403 out_of_scope_credential`. It retires an identity and revokes no credential; nothing is ever deleted. |
-| `POST` | `/v1/leases` | runner or operator | Claims the expired ones and tries to grant. `201` with the lease, or `200` with `{lease: null, reason}`. |
-| `POST` | `/v1/leases/:id/heartbeats` | runner or operator | Renews the deadline. Optional body `{ttl_seconds}`; without it, the lease's TTL is kept. |
+| `POST` | `/v1/leases` | runner or operator | Claims the expired ones and tries to grant. `201` with the lease, or `200` with `{lease: null, reason}`. A grant also refreshes the owning runner's `last_seen_at` (t1534). |
+| `POST` | `/v1/leases/:id/heartbeats` | runner or operator | Renews the deadline. Optional body `{ttl_seconds}`; without it, the lease's TTL is kept. Also refreshes the owning runner's `last_seen_at` (t1534). |
 | `POST` | `/v1/leases/:id/releases` | runner or operator | Closes the lease and gives the slot back immediately. |
 | `GET` | `/v1/leases` | runner or operator | Lists, with `project_id`, `runner_id` and `status` filters. No pagination at this stage. |
 | `POST` | `/v1/runners/:id/probes` | runner or operator | Reports what that machine is: `{cli: {available, version, authenticated}, mcp: {supported: false} \| {supported: true, servers: [{name}], origin, resolved_at}, workspace: {working_dir, working_dir_resolved, is_git_repo, worktrees_root, worktrees_root_resolved, worktrees_root_exists, worktrees_root_writable}}`. Latest wins: one probe per runner, replaced whole. Storing it also stamps `served_at` on whatever re-check was pending for that runner, in the same transaction — which is why there is no route acknowledging one. |
@@ -1109,6 +1127,7 @@ Error codes:
 |---|---|---|
 | A runner `id` that is absent or empty | `400` | `id_required` |
 | A request field absent or of the wrong type | `400` | `invalid_body` (with `field`) |
+| A malformed `serves` on `POST /v1/runners` | `400` | `invalid_serves` (with `field`: `serves`, `serves.all`, `serves.project_ids` or `serves.skipped_project_ids`) |
 | An invalid listing filter | `400` | `invalid_filter` (with `field`) |
 | A `runner_id` that is not paired (a lease request or a revocation) | `404` | `unknown_runner` |
 | A lease that does not exist | `404` | `unknown_lease` |

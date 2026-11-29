@@ -37,7 +37,7 @@
             "null"
           ],
           "minimum": 1,
-          "description": "How many failed sessions in a row, on the same job and the same node, raised the flag (t265). Present ONLY on the block the ceiling fired; absent from every other reason to stop — a failure before the session, an uncommitted job, a node with nobody to ask, an ordinary escalation — because none of them has a run behind it and writing a number there would invent a count nobody measured. Minimum 1: blocking with zero failures is not a ceiling, it is a defect.",
+          "description": "How many sessions in a row, on the same job and the same node, raised the flag (t265): the whole run of sessions that ended `failed` or `timed_out` (t1541), or of abandoned attempts left open (t1312). Present ONLY on the block the ceiling fired; absent from every other reason to stop — a failure before the session, an uncommitted job, a node with nobody to ask, an ordinary escalation — because none of them has a run behind it and writing a number there would invent a count nobody measured. Minimum 1: blocking with zero failures is not a ceiling, it is a defect.",
           "examples": [3]
         }
       },

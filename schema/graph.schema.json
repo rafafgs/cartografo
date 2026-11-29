@@ -68,7 +68,7 @@
     "max_consecutive_failures": {
       "type": "integer",
       "minimum": 1,
-      "description": "How many failed sessions IN A ROW, on the same job and the same node, block the job (t265). Optional — absent means the default of 3, resolved at dispatch time and never at validation, the same non-breaking posture as `hooks` and `project`: every graph written before this field goes on being valid and goes on dispatching exactly as before. The count is a TAIL count: one session that worked zeroes the run. An engine refusal does not go through here — it is deterministic and stops on the first occurrence, on the runner's side. At the document's root and not per node: a different ceiling per node is another ficha's decision, if the evidence turns up.",
+      "description": "How many sessions that ended `failed` or `timed_out` IN A ROW, on the same job and the same node, block the job (t265, t1541). Optional — absent means the default of 3, resolved at dispatch time and never at validation, the same non-breaking posture as `hooks` and `project`: every graph written before this field goes on being valid and goes on dispatching exactly as before. The count is a TAIL count: one session that worked zeroes the run. A `failed` session the engine flagged as a quota limit does not trigger the check, a `timed_out` one does. An engine refusal does not go through here — it is deterministic and stops on the first occurrence, on the runner's side. At the document's root and not per node: a different ceiling per node is another ficha's decision, if the evidence turns up.",
       "examples": [3, 1]
     },
     "project": {

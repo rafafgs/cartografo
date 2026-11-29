@@ -32,8 +32,9 @@
  * runs in is its entire write scope (`docs/formats/engine-adapter.md`,
  * invariant 7), so it is acquired per dispatch from a `WorktreeManager` and
  * given back on every path out of here — kept for diagnosis unless the session
- * completed. There is no static working directory to fall back to, which is the
- * point: with one, every session of every job wrote in the operator's own tree.
+ * completed or timed out, and then only if the tree is clean (t1541). There is no
+ * static working directory to fall back to, which is the point: with one, every
+ * session of every job wrote in the operator's own tree.
  *
  * **Asking is not failing, and neither is being denied.** A dispatch that ends
  * with a pending question and a blocked work resolves normally: the lease goes
@@ -64,9 +65,9 @@
  * **And a REFUSAL after the session is one too** (t265). An engine that refused
  * the request reproduces its refusal on every retry — measured, four in a row on
  * one prompt — so it stops the work on the first occurrence instead of throwing
- * into a loop that buys the same answer again. Every other failed session still
- * throws, and the CAP on those lives in the control plane, which is the only
- * side that can count across leases.
+ * into a loop that buys the same answer again. Every other failed or timed-out
+ * session still throws, and the CAP on those lives in the control plane, which is
+ * the only side that can count across leases.
  *
  * **And a QUOTA is neither of those** (t296). An account at its own limit
  * refuses for a while and then stops, with nobody doing anything: blocking it
@@ -472,10 +473,9 @@ export function createClaudeCodeDispatch(
 
       // A declared output that is a FILE leaves the worktree on its own (t423,
       // FR2). Only for a session that COMPLETED: anything else reported nothing
-      // to move, and its tree is kept for diagnosis anyway. The report comes
-      // back with an artifact id where the session wrote a local path — or with
-      // the reasons it was refused, and then the control plane is handed no
-      // report at all.
+      // to move. The report comes back with an artifact id where the session
+      // wrote a local path — or with the reasons it was refused, and then the
+      // control plane is handed no report at all.
       const artifacts =
         outcome.status === 'completed'
           ? await uploadArtifacts(
@@ -503,10 +503,12 @@ export function createClaudeCodeDispatch(
       //
       // The OUTCOME is still what decides the fate asked for (FR8): what a
       // completed session produced belongs in its branch's history, so the
-      // directory is scratch; anything else is the only evidence there is of
-      // what went wrong, and it stays on disk until a human — or
-      // `cartografo-runner prune` — decides otherwise.
-      await tree.release(outcome.status !== 'completed');
+      // directory is scratch; a failed or cancelled one is the evidence of what
+      // went wrong, and it stays on disk until a human — or `cartografo-runner
+      // prune` — decides otherwise. A timed-out one is asked to go too (t1541):
+      // every retry up to the cap would leave another tree, and the manager
+      // still retains one with uncommitted or untracked files.
+      await tree.release(outcome.status !== 'completed' && outcome.status !== 'timed_out');
 
       // A session that ended `completed` and whose tree was kept ANYWAY: the
       // manager looked at `git status --porcelain` and found work nobody

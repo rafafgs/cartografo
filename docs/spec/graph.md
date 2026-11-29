@@ -44,7 +44,7 @@ on purpose (see §7).
 | `initial_node` | node id | yes | Where every traversal begins. It has to exist in `nodes`. |
 | `final_nodes` | list of ids | yes | Where the traversal ends. At least one; all of them have to exist in `nodes`. |
 | `project` | object | no | The class's **static** configuration, published by the input projection at `input.project`. Absent means `{}`. See below. |
-| `max_consecutive_failures` | integer ≥ 1 | no | How many failed sessions **in a row**, on the same job and the same node, block the job — and, separately, how many abandoned attempts in a row (sessions left open with no lease) do. Absent means **3**. See below. |
+| `max_consecutive_failures` | integer ≥ 1 | no | How many sessions that ended `failed` or `timed_out` **in a row**, on the same job and the same node, block the job — and, separately, how many abandoned attempts in a row (sessions left open with no lease) do. Absent means **3**. See below. |
 
 ### `project`: what the class declares for itself
 
@@ -154,8 +154,9 @@ Four things the field decides:
   and gains a ceiling without being touched — the same non-breaking posture as
   `hooks`, `project` and the node's `engine`.
 - **The count is a tail count.** It walks from the most recent session backwards
-  and stops at the first that did not fail. Failed, failed, worked, failed is
-  **one** failure behind it; a success zeroes the sequence.
+  over those that ended `failed` or `timed_out` (t1541), and stops at the first
+  that ended any other way. Failed, failed, worked, failed is **one** failure
+  behind it; a success zeroes the sequence.
 - **It holds per node, but is declared at the root.** The counted pair is
   `(job, node)` — failing twice at `redigir` and once at `revisar` is not a
   sequence of three —, and the number belongs to the whole document. A ceiling
@@ -163,7 +164,7 @@ Four things the field decides:
 - **An engine's refusal does not come through here.** An engine that refuses to
   answer is deterministic and stops on the **first** occurrence, on the runner's
   side (`docs/spec/runner-and-controller.md`). The ceiling is for the ordinary
-  failure, which may very well be a hiccup.
+  failure or timeout, which may very well be a hiccup.
 
 The one that counts is the control plane, inside the transaction that closes the
 session: the sequence crosses leases and runner processes, and no runner on its
@@ -176,8 +177,8 @@ sessions on the job's current node left `open` while the job holds no active
 lease. At `max_consecutive_failures` the job is blocked, and below it the
 attempts are spaced with a backoff
 (`docs/spec/runner-and-controller.md` §"An attempt nobody closed also stops").
-The two counts are separate: a run that mixes `failed` and abandoned sessions is
-counted by neither.
+The two counts are separate: a run that mixes closed sessions (`failed` or
+`timed_out`) and abandoned ones is counted by neither.
 
 **Node ids** are lowercase letters, digits, a hyphen and an underscore
 (`^[a-z0-9][a-z0-9_-]*$`), unique within the document. They are the key edges,
@@ -627,7 +628,7 @@ attempted rather than the node asking a business question.
 Two consequences worth having in this file rather than only in that one:
 
 - **an unsafe node's delivery failure never enters
-  `max_consecutive_failures`.** That count is of failed SESSIONS
+  `max_consecutive_failures`.** That count is of failed or timed-out SESSIONS
   ([runner-and-controller.md](runner-and-controller.md) §4), and a delivery
   fails after a session succeeded and was accepted — there is no failed session
   to count. The two never meet, which is the honest version of "it composes with

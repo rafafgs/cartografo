@@ -998,20 +998,24 @@ export async function finishSession(
     announceFinishedExecution(db, row.execution_id, projectId, timestamp);
 
     // ...and the other thing a closure can trigger (t265, FR10): a job whose
-    // sessions keep failing on the same node stops being re-leased. Here and not
-    // in the runner because the streak spans leases and runner processes, and
-    // only this side can see it (D1) — inside the same transaction, so a flag
-    // never exists without the closure that raised it.
+    // sessions keep failing or timing out on the same node stops being
+    // re-leased. Here and not in the runner because the streak spans leases and
+    // runner processes, and only this side can see it (D1) — inside the same
+    // transaction, so a flag never exists without the closure that raised it.
     //
-    // Three guards, and each one excludes a different thing. Anything but
-    // `failed` is not a failure to count — `timed_out` is a stop of OURS, and
-    // `completed` is what resets the streak. A `failure_kind` present means the
-    // runner is already handling this one on its own account — blocking a
-    // refusal (t265) or waiting out a quota (t296) — and a second owner is how a
-    // job ends up blocked with nothing pending, or blocked for an account that
-    // will answer again in an hour. And a session with no job belongs to no
+    // Two closures ask (t1541). A `failed` one with no `failure_kind`: a kind
+    // present there means the runner is already handling it on its own account —
+    // blocking a refusal (t265) or waiting out a quota (t296) — and a second
+    // owner is how a job ends up blocked with nothing pending, or blocked for an
+    // account that will answer again in an hour. And a `timed_out` one unless it
+    // is an engine refusal, which the runner blocks whatever the status: its
+    // quota cooldown handles only `failed`, so nothing else would limit a
+    // timed-out session flagged `quota`. A session with no job belongs to no
     // streak at all.
-    if (data.status === 'failed' && data.failure_kind === null && row.job_id !== null) {
+    const counts =
+      (data.status === 'failed' && data.failure_kind === null) ||
+      (data.status === 'timed_out' && data.failure_kind !== 'engine_refusal');
+    if (counts && row.job_id !== null) {
       blockOnRepeatedFailure(db, row.job_id, row.node_id, timestamp);
     }
 

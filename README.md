@@ -328,9 +328,10 @@ served project id.
 npx cartografo-runner --all-projects    # every project, each in its own repository
 ```
 
-A session that ends clean loses its worktree. One that fails, times out, is
-cancelled, or ends with uncommitted work keeps it, because that tree is the only
-place its work still exists. Those pile up, and `prune` collects them:
+A session that completes or times out with a clean tree loses its worktree; its
+branch stays. One that fails or is cancelled keeps it, and so does one that
+completes or times out with uncommitted or untracked files, because that tree is
+the only place that work still exists. Those pile up, and `prune` collects them:
 
 ```bash
 npx cartografo-runner prune --working-dir ~/proj \

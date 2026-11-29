@@ -436,9 +436,9 @@ signal that it came unstuck.
 **The count belongs to the runner's process, and that is a decision with a
 cost.** It lives in an in-memory `Map`, inside the closure
 `createClaudeCodeDispatch` returns, and it is **not** the same fact as
-`job.blocked`'s `consecutive_failures`: that one counts `failed` **sessions** of
-the `(job, node)` pair and lives in the control plane precisely because it
-crosses leases and processes (the section above). A pre-session failure
+`job.blocked`'s `consecutive_failures`: that one counts **sessions** of the
+`(job, node)` pair that ended `failed` or `timed_out`, and lives in the control
+plane precisely because it crosses leases and processes (the section below). A pre-session failure
 creates no row in `sessao` at all — there is nothing for that query to see —, and
 inventing one would make the table lie about what ran. Building a parallel
 counter in the core would cost a new column, a new event and a new route for a
@@ -618,29 +618,66 @@ delivered the fact — the same posture as the five pre-session failures above. 
 refusal is deterministic: retrying buys the same answer again.
 
 **The ordinary failure has a ceiling, and the one that counts is the control
-plane.** A session that died carries no signal telling it apart from one that
-would die again, so it still throws and is still retried — what changed is that
-the **sequence** now has an end. On closing a `failed` session,
-`PATCH /v1/sessions/:id/finish` counts, inside its own transaction, the final
-sessions of the `(job, node)` pair from the most recent backwards, stopping at
-the first that did not fail; once the ceiling is reached, the job is blocked with
-a reason naming the node and the count, and the `job.blocked` event carries
-`consecutive_failures`. That lives in the control plane (`repositories/job.ts`)
-and not in the runner because the sequence **crosses leases and processes** — the
-runner dispatching the fourth attempt may never have seen the first three (D1).
+plane.** A session that died, or ran out of time, carries no signal telling it
+apart from one that would do the same again, so it still throws and is still
+retried — what changed is that the **sequence** now has an end. Two closures ask
+for the count (t1541):
+
+- `failed` with no `failure_kind`;
+- `timed_out` with any `failure_kind` but `engine_refusal` — none, or `quota`.
+
+On such a closure, `PATCH /v1/sessions/:id/finish` counts, inside its own
+transaction, the final sessions of the `(job, node)` pair from the most recent
+backwards: `failed` and `timed_out` extend the run, and any other status
+(`completed`, `stuck`, `quota_paused`, `resume_failed`, still `open`) ends it.
+Once the ceiling is reached, the job is blocked with a reason, and the
+`job.blocked` event carries `consecutive_failures`, the whole run length. There
+is no job state of its own for this: it is the ordinary block. That lives in the
+control plane (`repositories/job.ts`) and not in the runner because the sequence
+**crosses leases and processes** — the runner dispatching the fourth attempt may
+never have seen the first three (D1).
+
+Until t1541 only `failed` counted. A node whose sessions ended `timed_out` was
+dispatched again without end, holding the runner, and each timeout also reset a
+run of failures.
 
 The ceiling belongs to the graph document: `max_consecutive_failures` at the
-root, absent meaning **3** (`docs/spec/graph.md` §1). Three details that are part
+root, absent meaning **3** (`docs/spec/graph.md` §1). The details that are part
 of the decision:
 
 - **A session that worked zeroes the sequence.** The count is a tail count:
   failed, failed, worked, failed is *one* failure behind it, not three.
-- **A refusal does not enter the count.** It has already been blocked by the
-  runner on its first occurrence, and counting it here too would put two owners
-  on the same flag — which is how a job ends up blocked with nothing pending.
+- **A refusal does not enter the count.** The runner blocks it on its first
+  occurrence, whatever the session's status, and counting it here too would put
+  two owners on the same flag — which is how a job ends up blocked with nothing
+  pending.
+- **A quota is counted only on `timed_out`.** The runner's cooldown handles a
+  `failed` session flagged `quota`, so that closure asks for no count. It does
+  not handle a timed-out one, so without the cap nothing would limit it.
+  `failure_kind` is not stored on the session row: a quota-throttled `failed`
+  session already in the trailing run is counted when a later countable closure
+  arrives.
 - **A job already blocked is not blocked again.** The reason the person is
   reading is the first one; overwriting it would hide the cause behind a
   symptom.
+- **An unblock does not reset the count.** The sessions before it stay in the
+  trailing run, so one more countable closure blocks again.
+
+**The reason** names the node and the count. A run with no timeout reads
+``Node `<node>` failed <n> sessions in a row, …``. A run with timeouts says
+``timed out <n> sessions in a row``, or ``failed or timed out <n> sessions in a
+row (<t> timed out, <f> failed)``, and then lists the timed-out sessions, oldest
+first: ``Timed out: session <id> ran <duration> (<timeout_reason>); …``. The
+duration is `finished_at − opened_at` in whole seconds (`6m 12s`), and the
+parenthesis names the watchdog, `wall_clock` or `silence`, when one was
+reported. The text is built by `domain/failure-streak.ts`.
+
+**A timed-out session leaves no clean worktree behind.** The runner releases the
+tree of a `timed_out` session asking for it to be removed, as it does for a
+`completed` one. The manager's dirty check still applies: a tree with
+uncommitted or untracked files is retained, with no block and no question of its
+own. The `ticket-<id>` branch is not touched. The trees of `failed` and
+`cancelled` sessions are kept, as before.
 
 What is still open, and is recorded as out of scope: if the runner dies between
 the `PATCH /finish` and the refusal's `POST /blocks`, the job stays leasable for
@@ -695,10 +732,10 @@ in the release route. The controller needs nothing new: `retry_backoff` and
 `retry_cap_reached` are neither cap, so it moves on to the next candidate, and
 the blocked job leaves the candidate list (`blocked === true`).
 
-The known gap, left alone on purpose: a run that **mixes** `failed` and
-abandoned sessions (failed, abandoned, failed) is counted by neither rule, and
-`timed_out` sessions enter neither count. Counting `failed` here would also
-count quota-throttled sessions (t296), which must keep retrying. Closing the
+The known gap, left alone on purpose: a run that **mixes** closed sessions
+(`failed` or `timed_out`) and abandoned ones (failed, abandoned, timed out) is
+counted by neither rule. Counting `failed` here would also count
+quota-throttled sessions (t296), which must keep retrying. Closing the
 abandoned session as `failed` when a tick throws is a separate ticket; this
 count keeps working once it lands, because a closed session simply stops being
 an abandoned one.

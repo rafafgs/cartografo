@@ -34,6 +34,7 @@ import {
   type Event,
 } from '../db/event-validation.ts';
 import type { ProjectedJob } from '../domain/context.ts';
+import { failureStreakReason, type StreakSession } from '../domain/failure-streak.ts';
 import type { ContractProblem, ContractsState, GraphDocument } from '../domain/graph.ts';
 import {
   deriveDispatchHold,
@@ -1996,7 +1997,8 @@ function resolveFailureCeiling(db: Database, row: JobRow): number {
 }
 
 /**
- * Stops a job whose sessions keep failing on the same node (t265, FR9).
+ * Stops a job whose sessions keep failing or timing out on the same node (t265,
+ * FR9; t1541).
  *
  * The half of this ficha that only the control plane can do. The runner already
  * blocks what it can decide alone — the five pre-session failures (t252), a
@@ -2013,20 +2015,20 @@ function resolveFailureCeiling(db: Database, row: JobRow): number {
  *
  * Three things it deliberately does not do:
  *
- * - **It does not count a refusal.** A session closed with `failure_kind` is
- *   the runner's to stop, on the first occurrence, and counting it here as well
- *   would put two owners on one flag — which is how a job ends up blocked with
- *   nothing pending. The guard is at the call site, where the payload is.
+ * - **It does not decide which closures ask.** A refusal is the runner's to stop,
+ *   on the first occurrence, and a quota-throttled `failed` session is waited out
+ *   by the runner. Both guards are at the call site, where the payload is.
  * - **It does not touch a job that is already blocked.** Whatever stopped it
  *   first is what a person is reading, and overwriting that reason with this one
  *   would hide the real cause behind a symptom of it.
- * - **It counts the TRAILING streak.** Most-recent-first, stopping at the first
- *   session that did not fail: a node that failed twice, worked, and failed
- *   again has one failure behind it, not three. `LIMIT` the ceiling, because
- *   nothing past it can change the answer.
+ * - **It counts the TRAILING streak.** Most-recent-first, over sessions that
+ *   ended `failed` or `timed_out`, stopping at the first that ended any other
+ *   way: a node that failed twice, worked, and failed again has one failure
+ *   behind it, not three. `LIMIT` the ceiling, because nothing past it can
+ *   change the answer.
  *
  * @param db Open handle, inside the finish's own transaction.
- * @param jobId The job whose session just failed.
+ * @param jobId The job whose session just ended badly.
  * @param nodeId The node it ran on; `null` is a no-op — a session with no node
  *   belongs to no streak.
  * @param occurredAt The instant of the closure, so the flag is stamped with the
@@ -2048,46 +2050,33 @@ export function blockOnRepeatedFailure(
 
   const recent = db
     .prepare(
-      `SELECT status FROM session
+      `SELECT id, status, timeout_reason, opened_at, finished_at FROM session
         WHERE job_id = ? AND node_id = ?
         ORDER BY id DESC
         LIMIT ?`,
     )
-    .all(jobId, nodeId, ceiling) as Array<{ status: string }>;
+    .all(jobId, nodeId, ceiling) as StreakSession[];
 
-  let streak = 0;
-  for (const session of recent) {
-    if (session.status !== 'failed') break;
-    streak += 1;
-  }
-  if (streak < ceiling) return;
+  const end = recent.findIndex(
+    (session) => session.status !== 'failed' && session.status !== 'timed_out',
+  );
+  const run = end === -1 ? recent : recent.slice(0, end);
+  if (run.length < ceiling) return;
 
-  // English since t314, like every line this project writes (D24). It names the
-  // node and the count because those two are what tells whoever opens the job
-  // which sessions to go and read.
-  //
-  // `input-request.ts` is the precedent for core writing a block reason at all,
-  // and its own text is Portuguese still: `aguardando resposta da pergunta N`
-  // carries neither a diacritic nor one of the seven stopwords, so every D24
-  // sweep runs green straight over it. Left for whoever widens the detector.
-  const reason =
-    `Node \`${nodeId}\` failed ${String(streak)} sessions in a row, which is the ` +
-    'cap for this problem class. The job stopped here instead of going on being ' +
-    'leased: every attempt costs a whole session and the last ones all ended the ' +
-    'same way. Read the transcripts of those sessions, fix what they point at, ' +
-    'and unblock.';
+  // The text is `domain/failure-streak.ts`'s, which reads the run oldest first.
+  const reason = failureStreakReason(nodeId, run.toReversed());
 
-  raiseStreakBlock(db, row, reason, streak, occurredAt);
+  raiseStreakBlock(db, row, reason, run.length, occurredAt);
 }
 
 /**
  * The write both streak caps end in: the flag, its `job.blocked` fact and the
  * `node_blocked` reaction (t265, extracted by t1312).
  *
- * One helper and not two copies, because the two callers — a third `failed`
- * close ({@link blockOnRepeatedFailure}) and a third abandoned attempt
- * ({@link evaluateAbandonedAttempts}) — must leave the job in exactly the same
- * state: a person unblocking it, a hook matching on it and the surveyor reading
+ * One helper and not two copies, because the two callers — a third `failed` or
+ * `timed_out` close ({@link blockOnRepeatedFailure}) and a third abandoned
+ * attempt ({@link evaluateAbandonedAttempts}) — must leave the job in exactly the
+ * same state: a person unblocking it, a hook matching on it and the surveyor reading
  * the log cannot be asked to tell which rule raised the flag from anything but
  * the reason text. No transaction of its own: both callers already hold one,
  * and the flag lands together with the count that raised it or not at all.
@@ -2177,8 +2166,9 @@ interface RunSession {
  * The incident this exists for (t1311): the runner threw after the agent had
  * finished, never closed the session, and the next tick leased the same job
  * again — fourteen paid sessions with no cap. {@link blockOnRepeatedFailure}
- * could not see it: it counts sessions CLOSED `failed`, and runs only when one
- * is closed. A session nobody closes is invisible to it. The lease grant is the
+ * could not see it: it counts sessions CLOSED `failed` (and, since t1541,
+ * `timed_out`), and runs only when one is closed. A session nobody closes is
+ * invisible to it. The lease grant is the
  * one place every redispatch passes, so the count lives here.
  *
  * An abandoned attempt is a session of the job's CURRENT node still `open`
@@ -2188,8 +2178,9 @@ interface RunSession {
  * it always has.
  *
  * The run is TRAILING, newest first, and stops at the first session that is
- * not open (`completed`, `failed`, `timed_out`): `failed` closes stay owned by
- * the t265 cap, and a mixed run is counted by neither rule (the known gap,
+ * not open (`completed`, `failed`, `timed_out`): `failed` and `timed_out` closes
+ * stay owned by the t265 cap, and a run that mixes closed and abandoned sessions
+ * is counted by neither rule (the known gap,
  * `docs/spec/runner-and-controller.md`). Sessions opened at or before the job's
  * latest `job.unblocked` are ignored, so a person's unblock starts the count
  * at zero instead of re-blocking at once.

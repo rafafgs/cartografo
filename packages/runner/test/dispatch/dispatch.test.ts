@@ -2268,9 +2268,9 @@ test("t160 AT10 — the outcome decides whether the worktree is kept", async (pa
   );
 
   const cases = [
-    // `asked` is the `keep` the dispatch passes — `outcome.status !==
-    // "completed"`, unchanged by t207-B. `kept` is what the manager answers,
-    // and the two only differ on the row this ticket added.
+    // `asked` is the `keep` the dispatch passes — `false` for `completed` and,
+    // since t1541, for `timed_out`; `true` for the rest. `kept` is what the
+    // manager answers, and the two only differ on a dirty tree asked to go.
     {
       status: "completed",
       dirty: false,
@@ -2290,7 +2290,17 @@ test("t160 AT10 — the outcome decides whether the worktree is kept", async (pa
     {
       status: "timed_out",
       dirty: false,
-      asked: true,
+      asked: false,
+      kept: false,
+      blocked: false,
+      node: "implementar",
+    },
+    // t1541: a dirty timed-out tree is retained by the manager, and that raises
+    // no block of its own — the control plane's cap owns the stopping.
+    {
+      status: "timed_out",
+      dirty: true,
+      asked: false,
       kept: true,
       blocked: false,
       node: "implementar",

@@ -263,10 +263,12 @@ test(
       // cancellation, two new tables and no ALTER.
       // ...and t1282 with `0039_session_capability.sql` — one nullable column
       // recording the capability a session was asked for.
+      // ...and t1534 with `0040_runner_serves.sql` — one nullable column for
+      // what a runner declares it serves.
       assert.equal(
         first.readiness.migrationsApplied,
-        39,
-        'a brand-new database applies the thirty-nine migrations the package ships',
+        40,
+        'a brand-new database applies the forty migrations the package ships',
       );
       assert.equal(typeof first.readiness.url, 'string');
       assert.equal(

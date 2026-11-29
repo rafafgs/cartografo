@@ -104,6 +104,8 @@ class FakePlane {
   /** Answer of each `listProjects` call, in order; the last one repeats. */
   listings: Array<number[] | Error> = [];
   onHeartbeat: (turn: number) => void = () => undefined;
+  /** What `declareServes` rejects with, when a case sets it. */
+  declareFailure: Error | null = null;
   #registrations = 0;
   #listingCalls = 0;
 
@@ -111,10 +113,16 @@ class FakePlane {
     return this.calls.filter((call) => call.method === method);
   }
 
-  async registerRunner(id: string): Promise<unknown> {
-    this.calls.push({ method: 'registerRunner', args: [id] });
+  async registerRunner(id: string, _name?: string, serves?: unknown): Promise<unknown> {
+    this.calls.push({ method: 'registerRunner', args: [id, structuredClone(serves)] });
     this.#registrations += 1;
     if (this.#registrations > 1) this.onHeartbeat(this.#registrations - 1);
+    return { id, name: null };
+  }
+
+  async declareServes(id: string, serves: unknown): Promise<unknown> {
+    this.calls.push({ method: 'declareServes', args: [id, structuredClone(serves)] });
+    if (this.declareFailure !== null) throw this.declareFailure;
     return { id, name: null };
   }
 
@@ -650,4 +658,96 @@ test('AT23 — a stop during resolution resolves nothing after it, and the runne
   assert.deepEqual(ready, []);
   assert.equal(plane.of('registerRunner').length, 1);
   assert.equal(plane.of('deregisterRunner').length, 1);
+});
+
+/* -------------------------------------------------------------------------- */
+/* t1534 — what the runner declares it serves.                                 */
+/* -------------------------------------------------------------------------- */
+
+/** The declaration, spelled the way the wire spells it. */
+function serving(all: boolean, projectIds: number[], skippedIds: number[]): unknown {
+  return { all, project_ids: projectIds, skipped_project_ids: skippedIds };
+}
+
+/** The values a method of the fake was handed, in order. */
+function declaredBy(plane: FakePlane, method: 'declareServes' | 'registerRunner'): unknown[] {
+  return plane.of(method).map((call) => call.args[1]);
+}
+
+/** Position, in the call log, of the first call that matches. */
+function indexOfCall(plane: FakePlane, method: string, matches: (args: unknown[]) => boolean = () => true): number {
+  return plane.calls.findIndex((call) => call.method === method && matches(call.args));
+}
+
+test('t1534 AT12 — the listing and the skip are declared before the first poll, and every turn after', async () => {
+  const plane = new FakePlane();
+  plane.settings.set(1, configured(1));
+  plane.settings.set(2, { project_id: 2 });
+  plane.listings = [[2, 1]];
+  const declarationsAtReady: number[] = [];
+
+  await serve(plane, { kind: 'all' }, 3, {
+    onReadyProjects: () => declarationsAtReady.push(plane.of('declareServes').length),
+  });
+
+  const expected = serving(true, [1, 2], [2]);
+  assert.deepEqual(declaredBy(plane, 'declareServes'), [expected]);
+  assert.deepEqual(declarationsAtReady, [1], 'declared before the ready callback');
+  assert.ok(indexOfCall(plane, 'declareServes') < indexOfCall(plane, 'listReleasedJobs'));
+  assert.deepEqual(declaredBy(plane, 'registerRunner'), [serving(true, [], []), expected, expected, expected]);
+});
+
+test('t1534 AT13 — one declaration per change, before the next pass; none when nothing changed', async () => {
+  const plane = new FakePlane();
+  plane.settings.set(1, configured(1));
+  plane.settings.set(2, { project_id: 2 });
+  plane.settings.set(3, configured(3));
+  // One listing at startup, then one before each later pass: 3 appears before pass 3.
+  plane.listings = [[1, 2], [1, 2], [1, 2, 3]];
+
+  let now = 0;
+  await serve(plane, { kind: 'all' }, 5, {}, { now: () => now }, (turn) => {
+    if (turn === 3) {
+      plane.settings.set(2, configured(2));
+      now += 60_000;
+    }
+  });
+
+  assert.deepEqual(declaredBy(plane, 'declareServes'), [
+    serving(true, [1, 2], [2]),
+    serving(true, [1, 2, 3], [2]),
+    serving(true, [1, 2, 3], []),
+  ]);
+  const declarationOf = (value: unknown): number =>
+    indexOfCall(plane, 'declareServes', (args) => JSON.stringify(args[1]) === JSON.stringify(value));
+  assert.ok(
+    declarationOf(serving(true, [1, 2, 3], [2])) < indexOfCall(plane, 'listReleasedJobs', (args) => args[0] === 3),
+    'the newcomer is declared before it is polled',
+  );
+  assert.ok(
+    declarationOf(serving(true, [1, 2, 3], [])) < indexOfCall(plane, 'listReleasedJobs', (args) => args[0] === 2),
+    'the recovered project is declared before it is polled',
+  );
+
+  const fixed = new FakePlane();
+  fixed.settings.set(1, configured(1));
+  fixed.settings.set(4, configured(4));
+  await serve(fixed, { kind: 'list', ids: [4, 1] }, 3);
+  assert.deepEqual(declaredBy(fixed, 'declareServes'), []);
+  const value = serving(false, [1, 4], []);
+  assert.deepEqual(declaredBy(fixed, 'registerRunner'), [value, value, value, value]);
+});
+
+test('t1534 AT14 — a rejected declaration does not stop the loop, and is retried', async () => {
+  const plane = new FakePlane();
+  plane.settings.set(1, configured(1));
+  plane.listings = [[1]];
+  plane.declareFailure = new ControlPlaneClientError('POST /v1/runners answered 500', 500, null);
+
+  const { stderr } = await serve(plane, { kind: 'all' }, 3);
+
+  assert.deepEqual(polled(plane), [1, 1, 1], 'every pass still polls');
+  const attempts = plane.of('declareServes').length;
+  assert.ok(attempts >= 2, `the send is retried (${String(attempts)} attempt(s))`);
+  assert.equal(linesMatching(stderr, /answered 500/).length, attempts, `one line per failure:\n${stderr}`);
 });

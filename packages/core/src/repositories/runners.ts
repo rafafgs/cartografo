@@ -35,6 +35,21 @@ import type { ExpirationReason } from './leases.ts';
 /** What a runner's row says about the machine behind it (t491). */
 export type RunnerStatus = 'active' | 'retired';
 
+/**
+ * What a runner declares it serves (t1534).
+ *
+ * A runner serves project P when this is not `null`, P is not in
+ * `skipped_project_ids`, and (`all` is true or P is in `project_ids`).
+ */
+export interface RunnerServes {
+  /** `true` only for a runner started with `--all-projects`. */
+  all: boolean;
+  /** The whole selection; under `all`, the latest project listing it read. */
+  project_ids: number[];
+  /** Members of `project_ids` the runner currently cannot serve. */
+  skipped_project_ids: number[];
+}
+
 /** A paired runner: the row AND what `/v1` publishes, in one shape (t290). */
 export interface Runner {
   id: string;
@@ -47,8 +62,13 @@ export interface Runner {
    * the two words live here, and a third one costs no table rebuild.
    */
   status: RunnerStatus;
-  /** Last time the machine said anything — every `registerRunner` refreshes it. */
+  /**
+   * Last time the machine said anything — every `registerRunner` refreshes it,
+   * and so does every granted lease and heartbeat of its own (t1534).
+   */
   last_seen_at: string;
+  /** What it declared it serves; `null` if it never declared it (t1534). */
+  serves: RunnerServes | null;
 }
 
 /**
@@ -58,6 +78,9 @@ export interface Runner {
  * two seconds by default, so this is ~90 missed ticks of slack before a machine
  * is reported absent — a margin comparable to the two missed beats the lease
  * heartbeat already budgets (`controller.ts`).
+ *
+ * A loop iteration lasts as long as the session it dispatched, so during one it
+ * is the lease heartbeat that keeps the runner present ({@link touchRunner}).
  *
  * It is a deadline read at QUERY time and never a sweep: nothing writes to a
  * row to make it absent, so a machine that comes back is present again on its
@@ -96,7 +119,20 @@ export interface RunnerHealth extends Runner {
 }
 
 /** The row, in the column's own words. */
-const COLUMNS = 'id, name, registered_at, status, last_seen_at';
+const COLUMNS = 'id, name, registered_at, status, last_seen_at, serves';
+
+/** A row as SQLite hands it back: `serves` is still the JSON text. */
+type Stored<T extends Runner> = Omit<T, 'serves'> & { serves: string | null };
+
+/** Decodes the one column of a runner row that is not already its wire value. */
+function parseServes(stored: string | null): RunnerServes | null {
+  return stored === null ? null : (JSON.parse(stored) as RunnerServes);
+}
+
+/** A stored row, in the shape {@link Runner} publishes. */
+function readRunner(row: Stored<Runner>): Runner {
+  return { ...row, serves: parseServes(row.serves) };
+}
 
 /**
  * The `WHERE` clause of "which machines are up right now" (t491, FR3).
@@ -127,7 +163,10 @@ function presenceDeadline(): string {
  * @returns The runner, or `undefined` if it never registered.
  */
 export function getRunner(db: Database, id: string): Runner | undefined {
-  return db.prepare(`SELECT ${COLUMNS} FROM runner WHERE id = ?`).get(id) as Runner | undefined;
+  const row = db.prepare(`SELECT ${COLUMNS} FROM runner WHERE id = ?`).get(id) as
+    | Stored<Runner>
+    | undefined;
+  return row === undefined ? undefined : readRunner(row);
 }
 
 /**
@@ -141,11 +180,12 @@ export function getRunner(db: Database, id: string): Runner | undefined {
  * @returns Every present runner, in the order they registered.
  */
 export function listRunners(db: Database): Runner[] {
-  return db
+  const rows = db
     .prepare(
       `SELECT ${COLUMNS} FROM runner WHERE ${presentClause('runner')} ORDER BY registered_at, id`,
     )
-    .all(presenceDeadline()) as Runner[];
+    .all(presenceDeadline()) as Array<Stored<Runner>>;
+  return rows.map(readRunner);
 }
 
 /**
@@ -165,17 +205,17 @@ export function listRunners(db: Database): Runner[] {
 export function listRunnersWithHealth(db: Database): RunnerHealth[] {
   const fleet = db
     .prepare(
-      `SELECT r.id, r.name, r.registered_at, r.status, r.last_seen_at,
+      `SELECT r.id, r.name, r.registered_at, r.status, r.last_seen_at, r.serves,
               COUNT(CASE WHEN l.status = 'active' THEN 1 END) AS active_leases,
               MAX(l.heartbeat_at) AS last_heartbeat
          FROM runner r
          LEFT JOIN lease l ON l.runner_id = r.id
         WHERE ${presentClause('r')}
-        GROUP BY r.id, r.name, r.registered_at, r.status, r.last_seen_at
+        GROUP BY r.id, r.name, r.registered_at, r.status, r.last_seen_at, r.serves
         ORDER BY r.registered_at, r.id`,
     )
     .all(presenceDeadline()) as Array<
-    Runner & { active_leases: number; last_heartbeat: string | null }
+    Stored<Runner> & { active_leases: number; last_heartbeat: string | null }
   >;
 
   const lost = db
@@ -205,6 +245,7 @@ export function listRunnersWithHealth(db: Database): RunnerHealth[] {
     registered_at: runner.registered_at,
     status: runner.status,
     last_seen_at: runner.last_seen_at,
+    serves: parseServes(runner.serves),
     active_leases: runner.active_leases,
     last_heartbeat: runner.last_heartbeat,
     last_expiration: byRunner.get(runner.id) ?? null,
@@ -226,24 +267,28 @@ export function listRunnersWithHealth(db: Database): RunnerHealth[] {
  * revived by the same line that would have created it.
  *
  * @param db Open database.
- * @param data Declared id and, optionally, a readable name.
+ * @param data Declared id and, optionally, a readable name and what it serves,
+ *   already validated and normalized. Both keep their stored value when absent
+ *   or `null`.
  * @returns The written row and whether THIS call is the one that created the
  *   record — that is what separates `201` from `200` in the route (FR4).
  */
 export function registerRunner(
   db: Database,
-  data: { id: string; name?: string | null },
+  data: { id: string; name?: string | null; serves?: RunnerServes | null },
 ): { runner: Runner; created: boolean } {
   const created = db.transaction(() => {
     const existing = getRunner(db, data.id);
 
     const moment = now();
+    const serves =
+      data.serves === undefined || data.serves === null ? null : JSON.stringify(data.serves);
 
     if (existing === undefined) {
       db.prepare(
-        `INSERT INTO runner (id, name, registered_at, status, last_seen_at)
-         VALUES (?, ?, ?, 'active', ?)`,
-      ).run(data.id, data.name ?? null, moment, moment);
+        `INSERT INTO runner (id, name, registered_at, status, last_seen_at, serves)
+         VALUES (?, ?, ?, 'active', ?, ?)`,
+      ).run(data.id, data.name ?? null, moment, moment, serves);
       return true;
     }
 
@@ -252,6 +297,10 @@ export function registerRunner(
     // not refresh `last_seen_at` would be a heartbeat that does not beat.
     if (data.name !== undefined && data.name !== null) {
       db.prepare('UPDATE runner SET name = ? WHERE id = ?').run(data.name, data.id);
+    }
+    // Same posture as the name: saying nothing is not retracting anything.
+    if (serves !== null) {
+      db.prepare('UPDATE runner SET serves = ? WHERE id = ?').run(serves, data.id);
     }
     db.prepare("UPDATE runner SET status = 'active', last_seen_at = ? WHERE id = ?").run(
       moment,
@@ -263,6 +312,24 @@ export function registerRunner(
   const runner = getRunner(db, data.id);
   if (runner === undefined) throw new Error(`runner "${data.id}" was not written`);
   return { runner, created };
+}
+
+/**
+ * Records that a runner was heard from, without it saying anything about
+ * itself (t1534): a granted lease and an accepted heartbeat are both proof the
+ * process is up, and they are the only proof there is while a session runs.
+ *
+ * `MAX` and not an assignment, so an older instant never moves the stamp back.
+ * `status` is left alone: a retired runner stays retired.
+ *
+ * No transaction of its own — it is called inside the one that writes the lease.
+ *
+ * @param db Open database, inside a transaction.
+ * @param id Id of the runner that owns the lease.
+ * @param moment The same instant the lease write used.
+ */
+export function touchRunner(db: Database, id: string, moment: string): void {
+  db.prepare('UPDATE runner SET last_seen_at = MAX(last_seen_at, ?) WHERE id = ?').run(moment, id);
 }
 
 /**

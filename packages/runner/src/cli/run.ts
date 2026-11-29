@@ -1240,9 +1240,13 @@ export async function runRunner(options: RunnerOptions): Promise<void> {
   // is in flight, and `onReady` has not fired — the runner never came up, so
   // there is nothing for it to announce or hand back.
 
+  // What this process serves, declared on every pairing call (t1534). One
+  // project for its whole life, so the value never changes.
+  const serves = { all: false, project_ids: [options.projectId], skipped_project_ids: [] };
+
   // First call of the process, and it is not negotiable: everything below
   // answers 404 for a runner the control plane has never heard of.
-  await client.registerRunner(options.runnerId);
+  await client.registerRunner(options.runnerId, undefined, serves);
 
   // From here on the runner EXISTS to the control plane, and everything below
   // has an exit to reach: `try`/`finally` and not a line before each `return`,
@@ -1328,7 +1332,7 @@ export async function runRunner(options: RunnerOptions): Promise<void> {
       // stops being reported as present `RUNNER_LIVENESS_SECONDS` later,
       // computed by the reader and never by a sweep somebody has to run.
       try {
-        await client.registerRunner(options.runnerId);
+        await client.registerRunner(options.runnerId, undefined, serves);
       } catch (error) {
         // Logged, and that is all: a heartbeat that did not land is answered by
         // the next one, and a control plane that is down is not a reason to

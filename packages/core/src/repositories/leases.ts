@@ -48,6 +48,7 @@
 import type { Database } from '../db/connection.ts';
 import { recordEvent } from '../db/events.ts';
 import { API_ACTOR, now } from './common.ts';
+import { touchRunner } from './runners.ts';
 
 /** Possible states of a lease, as the `CHECK` of migration `0004` spells them. */
 export type LeaseStatus = 'active' | 'released' | 'expired';
@@ -362,6 +363,9 @@ export function grantLease(
     const lease = getLease(db, Number(effect.lastInsertRowid));
     if (lease === undefined) throw new Error('the lease was not written');
 
+    // Only on the granted path: a refusal is not a sign of work in progress.
+    touchRunner(db, lease.runner_id, moment);
+
     // Inside the same transaction as the INSERT, and only on the path that
     // really wrote one: a refusal above returns before reaching this line, and a
     // log that recorded it would be counting dispatches that never happened.
@@ -418,6 +422,9 @@ export function renewLease(
     if (effect.changes !== 1) {
       throw new Error(`lease ${data.id} stopped being active during the heartbeat`);
     }
+
+    // A beating lease is what keeps its runner listed during a session (t1534).
+    touchRunner(db, current.runner_id, moment);
   })();
 
   const renewed = getLease(db, data.id);

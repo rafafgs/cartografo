@@ -33,6 +33,9 @@
  *   control-plane change this ticket does not make.
  * - **Still one session at a time.** A pass asks each project in turn and stops
  *   at the first dispatch; the dispatch is awaited before the next pass.
+ * - **What it serves is declared before a pass, not only after one** (t1534). A
+ *   pass lasts as long as its session, so a listing or a skip that changed is
+ *   sent before the pass starts; nothing is re-read while a session runs.
  *
  * English only.
  */
@@ -43,6 +46,7 @@ import {
   ControlPlaneClient,
   ControlPlaneClientError,
   type ProbeReport,
+  type RunnerServes,
 } from '../controller/control-plane-client.ts';
 import type { Controller } from '../controller/controller.ts';
 import { ProjectRotation } from '../controller/project-rotation.ts';
@@ -231,6 +235,39 @@ export async function serveProjects(
     }
   };
 
+  /** What this runner serves right now, as the control plane is told (t1534). */
+  const currentServes = (): RunnerServes => ({
+    all: selection.kind === 'all',
+    project_ids: [...selected],
+    skipped_project_ids: selected.filter((id) => skipped.has(id)),
+  });
+
+  /** The last value the control plane accepted, as JSON. */
+  let acceptedServes: string | null = null;
+
+  /** Pairs or refreshes the runner, carrying what it serves. */
+  const register = async (): Promise<void> => {
+    const serves = currentServes();
+    await client.registerRunner(options.runnerId, undefined, serves);
+    acceptedServes = JSON.stringify(serves);
+  };
+
+  /**
+   * Sends what this runner serves when it differs from what was last accepted,
+   * unless a stop was asked for. A failure is logged and left for the next call.
+   */
+  const declareIfChanged = async (): Promise<void> => {
+    const serves = currentServes();
+    const encoded = JSON.stringify(serves);
+    if (stopped() || encoded === acceptedServes) return;
+    try {
+      await client.declareServes(options.runnerId, serves);
+      acceptedServes = encoded;
+    } catch (error) {
+      log(`could not declare what "${options.runnerId}" serves — ${describeError(error)}`);
+    }
+  };
+
   /** Records why a project is not served, writing the line once per reason. */
   const skip = (projectId: number, reason: string): void => {
     if (skipped.get(projectId)?.reason !== reason) {
@@ -343,7 +380,7 @@ export async function serveProjects(
 
   // First call of the process, as in single-project mode: everything below
   // answers 404 for a runner the control plane has never heard of.
-  await client.registerRunner(options.runnerId);
+  await register();
 
   try {
     if (stopped()) return;
@@ -359,6 +396,11 @@ export async function serveProjects(
 
     if (!(await resolveRound())) return;
     await reportProbeIfNeeded();
+    if (stopped()) return;
+
+    // Before the ready callback and the first pass: a first session can last
+    // hours, and the pairing-time value knows no listing and no skip.
+    await declareIfChanged();
     if (stopped()) return;
 
     announced = true;
@@ -384,6 +426,10 @@ export async function serveProjects(
       }
       firstPass = false;
 
+      // Also ahead of the first pass, which retries a startup send that failed.
+      await declareIfChanged();
+      if (stopped()) break;
+
       try {
         await rotation.pass(
           servedNow().map(({ projectId, controller }) => ({ projectId, controller })),
@@ -404,7 +450,7 @@ export async function serveProjects(
       }
 
       try {
-        await client.registerRunner(options.runnerId);
+        await register();
       } catch (error) {
         log(`could not refresh "${options.runnerId}" — ${describeError(error)}`);
       }

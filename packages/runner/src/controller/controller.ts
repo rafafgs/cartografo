@@ -35,6 +35,15 @@
 import type { ControlPlaneClient, Lease } from './control-plane-client.ts';
 
 /**
+ * The widest the DEFAULT heartbeat interval gets, in milliseconds (t1534).
+ *
+ * The control plane lists a runner as present for 180s after it was last heard
+ * from, and during a session the heartbeat is all it hears. A third of a large
+ * TTL would space the beats wider than that window.
+ */
+const MAX_DEFAULT_HEARTBEAT_INTERVAL_MS = 60_000;
+
+/**
  * What one dispatch reports back about the work it was handed (t252).
  *
  * One field, and it answers one question: is this job still a candidate? A
@@ -92,7 +101,8 @@ export interface ControllerOptions {
   dispatch: (jobId: number) => Promise<DispatchAttempt>;
   /**
    * Interval between heartbeats. Default: a third of the TTL — slack for two
-   * missed beats before the server gives the runner up for dead.
+   * missed beats before the server gives the runner up for dead — and never
+   * more than {@link MAX_DEFAULT_HEARTBEAT_INTERVAL_MS}.
    *
    * Whoever passes an explicit value takes on the arithmetic: an interval
    * larger than the TTL lets the lease itself expire under the dispatch.
@@ -157,9 +167,8 @@ export class Controller {
 
   /** Effective interval between heartbeats, in milliseconds. */
   get heartbeatIntervalMs(): number {
-    return (
-      this.#options.heartbeatIntervalMs ?? Math.max(1, Math.floor((this.#options.ttlSeconds * 1000) / 3))
-    );
+    const third = Math.max(1, Math.floor((this.#options.ttlSeconds * 1000) / 3));
+    return this.#options.heartbeatIntervalMs ?? Math.min(third, MAX_DEFAULT_HEARTBEAT_INTERVAL_MS);
   }
 
   /**

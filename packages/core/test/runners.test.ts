@@ -446,6 +446,8 @@ test('t164 AT — GET /v1/runners answers the fleet to an operator and 403 to a 
     active_leases: 0,
     last_heartbeat: null,
     last_expiration: null,
+    // t1534. `null` for a runner that never declared what it serves.
+    serves: null,
     // t401. `null` and not an absent key: a machine that has never said
     // anything about itself is a different state from one that reported a CLI
     // it could not find, and the row says which of the two this is.

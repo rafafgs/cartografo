@@ -80,6 +80,7 @@ import {
   listRunnersWithHealth,
   registerRunner,
   retireRunner,
+  type RunnerServes,
 } from '../repositories/runners.ts';
 import { isObject } from '../util/is-object.ts';
 import { refusal, type ErrorResponse } from './common.ts';
@@ -240,6 +241,50 @@ function readProbeReport(body: unknown): { report: ProbeReport } | { refusal: Re
   };
 }
 
+/** A list of project ids, sorted with no duplicates, or `null` if it is not one. */
+function readIds(value: unknown): number[] | null {
+  if (!Array.isArray(value)) return null;
+  if (!value.every((id) => Number.isInteger(id) && (id as number) > 0)) return null;
+  return [...new Set(value as number[])].sort((left, right) => left - right);
+}
+
+/**
+ * Reads what a runner declares it serves out of a pairing body (t1534).
+ *
+ * Checked whole before anything is written, so a refused value creates no row,
+ * mints no credential and changes nothing stored. The ids are not checked for
+ * existence: this is the runner's account of its own selection.
+ *
+ * @param value The `serves` key of the body (untrusted).
+ * @returns The value to store (`null` when none was sent, which keeps the
+ *   stored one), or the refusal to answer with.
+ */
+function readServes(value: unknown): { serves: RunnerServes | null } | { refusal: Refusal } {
+  if (value === undefined || value === null) return { serves: null };
+  if (!isObject(value)) {
+    return { refusal: { field: 'serves', message: 'serves, when sent, has to be an object' } };
+  }
+  if (typeof value.all !== 'boolean') {
+    return { refusal: { field: 'serves.all', message: 'serves.all has to be a boolean' } };
+  }
+
+  const lists: Record<'project_ids' | 'skipped_project_ids', number[]> = {
+    project_ids: [],
+    skipped_project_ids: [],
+  };
+  for (const key of ['project_ids', 'skipped_project_ids'] as const) {
+    const ids = readIds(value[key]);
+    if (ids === null) {
+      return {
+        refusal: { field: `serves.${key}`, message: `serves.${key} has to be a list of positive integers` },
+      };
+    }
+    lists[key] = ids;
+  }
+
+  return { serves: { all: value.all, ...lists } };
+}
+
 /**
  * The `403` a runner credential gets for another runner's `:id`.
  *
@@ -290,7 +335,13 @@ export function registerRunners(app: FastifyInstance, db: Database): void {
       return refusal(reply, 400, 'invalid_name', 'name, when sent, has to be a string');
     }
 
-    const { runner, created } = registerRunner(db, { id, name: name ?? null });
+    const declared = readServes(body.serves);
+    if ('refusal' in declared) {
+      const { field, message } = declared.refusal;
+      return refusal(reply, 400, 'invalid_serves', message, { field });
+    }
+
+    const { runner, created } = registerRunner(db, { id, name: name ?? null, serves: declared.serves });
 
     // AFTER the runner row exists, and it has to be: `credencial.runner_id`
     // references `runner(id)`, so minting first would be a foreign-key error

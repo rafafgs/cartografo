@@ -618,9 +618,9 @@ export function reactivateVersion(
     const effect = db
       .prepare(
         `UPDATE proposal SET status = 'applied', applied_version_id = ?, updated_at = ?
-          WHERE id = ? AND status = 'approved'`,
+          WHERE project_id = ? AND id = ? AND status = 'approved'`,
       )
-      .run(versionId, moment, proposal.id);
+      .run(versionId, moment, proposal.project_id, proposal.id);
     if (effect.changes !== 1) {
       throw new Error(`proposal ${proposal.id} stopped being approved during the application`);
     }

@@ -380,8 +380,17 @@ test('t228 AT — the five type names, the keys and the report all speak §3 Eng
 
   assert.deepEqual(
     [...OPERATION_TYPES],
-    ['add_node', 'remove_node', 'add_edge', 'remove_edge', 'change_node_field'],
-    'the five names, in the order the specification presents them',
+    [
+      'add_node',
+      'remove_node',
+      'add_edge',
+      'remove_edge',
+      'change_node_field',
+      'change_graph_field',
+      'reorder_nodes',
+      'reorder_edges',
+    ],
+    'the eight names, in the order the specification presents them (t1594 appended the last three)',
   );
 
   // The report shape itself is part of §3: `{valid, errors: [{code, message}]}`.

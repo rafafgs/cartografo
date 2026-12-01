@@ -463,11 +463,15 @@ test('AT4 — the no-effect check looks at the proposal’s own project', async 
   assert.notEqual(answer.body.error, 'version_without_effect');
   assert.equal(answer.body.graph_version?.id, inFirst.version);
 
-  // And in project 1 the very same operations ARE a proposal with no effect.
+  // And in project 1 the very same operations land on a version its lineage
+  // already holds, so applying them moves the pointer back to it (t1594, FR13)
+  // instead of writing a second row — project 1's own versions, not project 2's.
   const again = await createProposal(address, 1, graph.id, base, addNodeOperations());
-  const refused = await applyIn(address, 1, again.id);
-  assert.equal(refused.status, 422, JSON.stringify(refused.body));
-  assert.equal(refused.body.error, 'version_without_effect');
+  const reactivated = await applyIn(address, 1, again.id);
+  assert.equal(reactivated.status, 200, JSON.stringify(reactivated.body));
+  assert.equal(reactivated.body.graph_version?.id, inFirst.version);
+  assert.equal((await graphOf(address, 1, graph.id)).current_version_id, inFirst.version);
+  assert.deepEqual((await versionIds(address, 1, graph.id)).sort(), [base, inFirst.version].sort());
 });
 
 test('AT5 — a skill pin is judged in the registry of the proposal’s project', async (t) => {

@@ -229,6 +229,9 @@ not an old dialect accepted in parallel.
 | `add_edge` | `edge` (`from`, `to`, `condition`) | `remove_edge` of the same edge |
 | `remove_edge` | `edge` (`from`, `to`, `condition?`) | `add_edge` of the same edge |
 | `change_node_field` | `node_id`, `field`, `from`, `to` | `change_node_field` with `from`/`to` swapped |
+| `change_graph_field` | `field`, `from?`, `to?` | `change_graph_field` with `from`/`to` swapped |
+| `reorder_nodes` | `from`, `to` (lists of node ids) | `reorder_nodes` with `from`/`to` swapped |
+| `reorder_edges` | `from`, `to` (lists of `{from, to}`) | `reorder_edges` with `from`/`to` swapped |
 
 The operation's before/after pair is called `from`/`to` by the same name the
 document's edge already used for its ends, and it is on purpose: they are two
@@ -239,6 +242,26 @@ the same thing.
 `contrato`. `id` and `tipo_no` are **not** changeable fields: the id is the key
 edges, telemetry and old proposals refer to the node by, and swapping it is a
 semantic operation of its own, not a cosmetic rename.
+
+`change_graph_field` (t1594) sets or deletes one ROOT field of the document:
+`metadata`, `initial_node`, `final_nodes`, `custom_fields`, `hooks`,
+`capability`, `max_consecutive_failures`, `project`, and any root key this
+package does not know yet. The list is open on purpose. Only `problem_class`,
+`lineage`, `nodes`, `edges`, `project_id` and `__proto__` are refused
+(`field_not_changeable`). An ABSENT `from` or `to` means the document does not
+have the field on that side, and `null` is an ordinary value. At least one of the
+two has to be present (`missing_required_field`). Applying with `to` present
+writes a deep copy of it, and applying without `to` deletes the key. Deleting a
+key the snapshot does not have is `unknown_field`.
+
+`reorder_nodes` and `reorder_edges` (t1594) put an array in a given order.
+Array order is part of the version hash (§2), so without them a node added
+mid-array could only ever land at the end. Both lists are non-empty
+(`invalid_field`). Applying `reorder_nodes` requires `to` to name exactly the
+snapshot's node ids, each once. Applying `reorder_edges` matches each `{from,
+to}` to the next unused edge with those ends, in current order, so two parallel
+edges keep their relative order, and every edge has to be matched exactly once.
+Anything else is `order_mismatch`.
 
 ```json
 {
@@ -277,9 +300,12 @@ Two boundaries:
   speaking about another version of the graph, and recording "applied, nothing
   changed" would be a version lying about what happened.
 
-Five operations are the minimum that proves the apply/soundness/revert cycle —
-not the topografo's final vocabulary. Growing is additive, and the rule of two
-consumers says to wait for a second real consumer before freezing.
+Five operations were the minimum that proved the apply/soundness/revert cycle.
+t1594 appended three (`change_graph_field`, `reorder_nodes`, `reorder_edges`),
+so that a proposal can carry a whole document. This is still not the topografo's
+final vocabulary. Growing is additive, and the rule of two consumers says to wait
+for a second real consumer before freezing. The runner surveyor still emits only
+the first five.
 
 Implementation: [`packages/core/src/dominio/operacoes.ts`](../../packages/core/src/domain/operations.ts).
 
@@ -332,6 +358,31 @@ not list positions.
 Out of that comes the property the engine promises: `applyOperations(from,
 diffGraphs(from, to))` does not blow up and returns `nos`/`arestas` canonically
 equal to `to`'s, and every emitted operation passes `validarOperacao` untouched.
+
+#### `diffDocuments` — the whole document (t1594)
+
+`diffGraphs` is right for promotion and offer, where the target keeps its own
+identity and configuration (D13). It is wrong for `cartografo graph propose`,
+whose whole point is that the lineage ends on the file it was given. A change to
+`metadata` alone used to print `no change to propose`, and a node inserted
+mid-array landed at the end, so an upgraded installation and a fresh `import` of
+the same graph held different version ids.
+
+`diffDocuments(from, to)` returns, in this fixed order:
+
+1. one `change_graph_field` per root field that differs, sorted by field name.
+   The comparison is canonical, and `problem_class`, `lineage`, `nodes`, `edges`
+   and `project_id` are never compared;
+2. the output of `diffGraphs(from, to)`;
+3. one `reorder_nodes`, if the node ids after 1 and 2 are not in `to`'s order;
+4. one `reorder_edges`, if the edge ends are not.
+
+The property: `hashSnapshot(applyOperations(from, diffDocuments(from, to)))`
+equals the hash of `to` with `project_id` removed (the import route strips it)
+and with `from`'s own `problem_class` and `lineage`. The list is empty exactly
+when that hash is already `from`'s.
+
+`graph propose` uses `diffDocuments`. `promote` and `offer` keep `diffGraphs`.
 
 Implementation: [`packages/core/src/domain/diff.ts`](../../packages/core/src/domain/diff.ts)
 — a file born after D18, so the path here is already the real one, in English,
@@ -445,14 +496,35 @@ apply the operations over a COPY of the target snapshot
         ↓
 validate structure + soundness ON THE RESULT
         ↓ (failed: status = rejected, the report in result, 422)
-compute the hash of the resulting document
+check that every pin the operations MOVED is registered
         ↓
+compute the hash of the resulting document
+        ↓ (already a version of this project: see below)
 write graph_version (parent_version = target_version, source = proposal)
         ↓
 move graph.current_version_id
         ↓
 status = applied, applied_version_id = the hash
 ```
+
+**A result whose hash is already a version of the project** (t1594). The hash
+IS the version's identity, so the row is never written twice:
+
+- equal to `target_version`: `422 version_without_effect`. The operations leave
+  the current version unchanged;
+- a version of ANOTHER lineage: `422 version_without_effect`, with
+  `existing_version` and `existing_graph_id`. One row cannot belong to two
+  lineages;
+- an EARLIER version of the same lineage: `200`. The version is already written,
+  so applying only moves the pointer to it. In one transaction the pointer
+  moves, the proposal becomes `applied` with that `applied_version_id` (under the
+  same `approved` guard), and one `graph_version.applied` is recorded with
+  `{graph_id, proposal_id}` and the actor. No version row is written or changed,
+  and no `graph_version.registered` is recorded. The response keeps the shape
+  `{proposal, graph, graph_version}`, with the existing row.
+
+This holds for every proposal, whatever opened it. Nothing is deleted (D15): a
+lineage that returns to an earlier document points at the version it already had.
 
 The gate runs over the document that **would come out**, not over the one that
 went in: it is the composition of the operations that breaks the graph — each one
@@ -467,6 +539,15 @@ topografo, not rubbish.
 `POST /v1/propostas/:id/reverter` moves `current_version_id` back to
 `target_version` and writes `revert_reason`. The abandoned version stays in
 `graph_version` and stays listed in the history — append-only has no exception.
+
+**Which proposal may revert** (t1594). Since a version can be put in force
+twice, several `applied` proposals of one lineage can share an
+`applied_version_id` equal to the current version. Only the one that put it in
+force most recently may be reverted: the greatest id among the
+`graph_version.applied` events of that version, project and `graph_id`,
+counting only proposals still `applied`. The others get `409 stale_proposal`
+with `superseded_by_proposal_id`. Reverting an older one would skip the
+proposals applied after it. With a single candidate nothing changes.
 
 `motivo` is **mandatory**, mirroring the `data.reason` of the
 [`graph_version.reverted`](../../specs/events/schemas/graph_version.reverted.schema.json)
@@ -636,7 +717,8 @@ Error codes, per route:
 | Reverting, or closing the experiment of, a proposal that is not `applied` | `409` | `proposta_nao_aplicada` |
 | The base moved underneath the proposal | `409` | `proposta_desatualizada` |
 | The operation does not apply to the snapshot | `422` | `operacao_inaplicavel` |
-| A result identical to an existing version | `422` | `versao_sem_efeito` |
+| A result identical to the current version, or to a version of another lineage (`existing_graph_id`); an earlier version of the same lineage is re-activated instead (t1594) | `422` | `version_without_effect` |
+| Reverting an applied proposal that a later one superseded on the same version (`superseded_by_proposal_id`, t1594) | `409` | `stale_proposal` |
 | Reverting or rejecting with no reason | `400` | `motivo_obrigatorio` |
 | `evidencia` or `metrica_esperada` absent; `execucao_id`/`depois` absent or not numeric | `400` | `campo_obrigatorio_ausente` |
 | A result already written by an earlier execution | `409` | `proposta_ja_avaliada` |

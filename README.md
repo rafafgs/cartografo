@@ -285,10 +285,15 @@ npx cartografo graph show nota-curta --version <version-id>
 ```
 
 `--graph` defaults to the file's `problem_class`, which names a base lineage
-only — pass `--graph` for a variant. A node's `id` and `engine` are frozen and
-refused before anything is sent; ids are paired by position in `nodes`, so add
-nodes at the end and remove them from the end. `--dry-run` sends nothing and
-`--no-apply` leaves the proposal pending; the two do not combine.
+only — pass `--graph` for a variant. The whole file is proposed (graph-level
+fields and the order of `nodes` and `edges` included), so the lineage ends on
+the version id a fresh `import` of the file would get. A node's `id` and
+`engine` are frozen and refused before anything is sent. A node reads as
+renamed only when the old id appears nowhere in the file and the new id appears
+nowhere in the current version, so inserting, deleting or reordering nodes
+anywhere in the array is fine. A file that repeats a node id is refused.
+`--dry-run` prints the resulting version id and sends nothing, and `--no-apply`
+leaves the proposal pending; the two do not combine.
 
 **`cartografo-runner`** — pairs with the control plane, then asks for released
 work, takes the lease and dispatches an agent session per job, one per tick

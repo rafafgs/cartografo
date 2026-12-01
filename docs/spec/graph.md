@@ -1332,8 +1332,14 @@ What the format assumes of the rest of the system:
   verification), each one with its inverse. The order of the keys and the JSON's
   formatting carry no meaning.
 - **Append-only.** Applying a proposal is: apply the ops → validate soundness on
-  the result → write a new version → move the pointer. A rollback moves the
-  pointer back; nothing is deleted.
+  the result → write a new version → move the pointer. When the lineage already
+  holds a version with that hash (a proposal that returns it to an earlier
+  document), applying only moves the pointer to the existing version (t1594). A
+  rollback moves the pointer back; nothing is deleted.
+- **Order is content.** The array order of `nodes` and `edges` is part of the
+  hash, so the operations include reordering them and setting any root field.
+  That is how `cartografo graph propose` ends on the version id of the file it
+  was given ([`entities-versioning.md`](entities-versioning.md) §3.1).
 
 Multi-graph and multi-file packaging — the atlas's layout, the publication step,
 the integrity check across the crossing — is in

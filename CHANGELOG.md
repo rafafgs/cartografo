@@ -99,6 +99,26 @@ release.
 
 ### Fixed
 
+- `cartografo graph propose` now ends on the version id of the file it was
+  given, the same id a fresh `import` of that file gets. Before, it diffed only
+  `nodes` and `edges` and appended whatever it added: a change to `metadata`
+  alone printed `no change to propose`, and a node inserted mid-array landed at
+  the end, so an upgraded installation and a fresh one silently ran different
+  documents. Three operation types join the proposal vocabulary
+  (`change_graph_field`, `reorder_nodes`, `reorder_edges`; additive, no
+  migration). A node can be inserted, deleted or reordered anywhere in the
+  array: only an id that vanished, replaced at the same position by a new id,
+  reads as a rename. A file that repeats a node id is refused locally, and
+  `--dry-run` prints `resulting version:`. Lineages that already diverged
+  converge on their next `graph propose`.
+- Applying a proposal whose result is an earlier version of the same lineage
+  now moves the pointer back to that version (`200`, one
+  `graph_version.applied`, no new version row) instead of answering
+  `422 version_without_effect`. The `422` remains for a result equal to the
+  current version, or to a version of another lineage (now with
+  `existing_graph_id`). When several applied proposals put the current version
+  in force, only the most recent can be reverted; the others answer
+  `409 stale_proposal` with `superseded_by_proposal_id`.
 - On Windows, cartografo no longer opens console windows while its services run
   with no console: every child process is spawned with `windowsHide`. Engine and
   shell sessions are no longer `detached` on `win32`, where that flag would have

@@ -198,12 +198,17 @@ subcommands:
                          import refused. --graph defaults to the file's
                          problem_class, which is right only for a base
                          lineage: for a variant, pass --graph <variant-id>.
-                         A node's id (paired by position in the nodes array —
-                         add nodes at the end, remove them from the end) and
-                         its engine are frozen and refused locally; a
-                         node_type change becomes a remove plus an add.
-                         --dry-run prints the operations and runs the
-                         soundness gate locally, sending nothing; --no-apply
+                         The whole file is proposed (graph-level fields and
+                         node and edge order too), so the lineage ends on the
+                         file's version id. A node's id and its engine are
+                         frozen and refused locally; an id reads as renamed
+                         only when the old id is nowhere in the file and the
+                         new id is nowhere in the current version, so nodes
+                         may be inserted, deleted or reordered anywhere. A
+                         repeated node id is refused; a node_type change
+                         becomes a remove plus an add. --dry-run prints the
+                         operations, runs the soundness gate locally and
+                         prints the resulting version, sending nothing; --no-apply
                          leaves the proposal pending. versions lists the
                          whole chain oldest first; show prints the current
                          version, or --version, refused if it belongs to

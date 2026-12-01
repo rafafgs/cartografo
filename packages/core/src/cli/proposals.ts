@@ -180,6 +180,11 @@ function describeEdge(edge: unknown): string {
   return `${source} → ${target}${suffix}`;
 }
 
+/** An edge by its two ends only, as a reorder names it. */
+function describeEnds(edge: unknown): string {
+  return isObject(edge) ? `${asId(edge.from)} → ${asId(edge.to)}` : `${MISSING_ID} → ${MISSING_ID}`;
+}
+
 function renderOperation(operation: unknown): string {
   if (!isObject(operation)) return MALFORMED_LINE;
 
@@ -198,6 +203,13 @@ function renderOperation(operation: unknown): string {
       return `- edge ${describeEdge(operation.edge)}`;
     case 'change_node_field':
       return `~ node "${asId(operation.node_id)}": field "${asId(operation.field)}" from ${describeValue(operation.from)} to ${describeValue(operation.to)}`;
+    // An absent side has no key at all, which `describeValue` reads as `empty`.
+    case 'change_graph_field':
+      return `~ graph: field "${asId(operation.field)}" from ${describeValue(operation.from)} to ${describeValue(operation.to)}`;
+    case 'reorder_nodes':
+      return `~ node order: ${(Array.isArray(operation.to) ? operation.to : []).map(asId).join(', ')}`;
+    case 'reorder_edges':
+      return `~ edge order: ${(Array.isArray(operation.to) ? operation.to : []).map(describeEnds).join(', ')}`;
     default:
       return typeof operation.type === 'string' && operation.type.trim() !== ''
         ? `? operation of unknown type ("${operation.type}")`

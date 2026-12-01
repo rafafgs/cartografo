@@ -20,6 +20,13 @@
  * `graph_version.reverted`. Same rule as the rows — projection and event land
  * together or not at all.
  *
+ * A third transition arrived with t1594: applying a proposal whose result is a
+ * version the lineage ALREADY holds re-activates it — the pointer moves, the
+ * proposal is marked, one `graph_version.applied` is recorded, and no version
+ * row is written ({@link reactivateVersion}). Since a version can therefore be
+ * put in force twice, {@link latestProposalInForce} says which applied proposal
+ * put it in force most recently, the only one that may be reverted.
+ *
  * Like `repositories/graphs.ts`, it receives the already-open database and never
  * touches the driver (D1). The COLUMNS are English since D20's fourth child
  * (t229), the stored VALUES since its fifth (t235), and since t289 so is
@@ -579,6 +586,98 @@ export function applyProposal(
   if (version === undefined) throw new Error(`version ${versionId} was not written`);
 
   return { proposal: updated, version };
+}
+
+/**
+ * Applies a proposal whose result is an EARLIER version of the same lineage
+ * (t1594, FR13): the pointer moves to the existing row, in one transaction with
+ * the proposal's status and one `graph_version.applied`.
+ *
+ * Nothing is written to `graph_version` and no `graph_version.registered` is
+ * recorded: the version id is a content hash, so that version is already
+ * written, and putting it in force again is a pointer move (D15). The guard is
+ * `applyProposal`'s own — a proposal that stopped being approved mid-flight
+ * rolls the whole transaction back.
+ *
+ * @param db Open database.
+ * @param data Approved proposal, the existing version it lands on, and the
+ *   caller's `actor`, if any.
+ * @returns The updated proposal and the existing version, as `applyProposal` returns them.
+ */
+export function reactivateVersion(
+  db: Database,
+  data: { proposal: Proposal; versionId: string; actor?: unknown },
+): { proposal: Proposal; version: GraphVersion } {
+  const { proposal, versionId } = data;
+  const actor = resolveActor(data.actor, API_ACTOR);
+  const moment = now();
+
+  db.transaction(() => {
+    movePointer(db, proposal.graph_id, versionId, proposal.project_id);
+
+    const effect = db
+      .prepare(
+        `UPDATE proposal SET status = 'applied', applied_version_id = ?, updated_at = ?
+          WHERE id = ? AND status = 'approved'`,
+      )
+      .run(versionId, moment, proposal.id);
+    if (effect.changes !== 1) {
+      throw new Error(`proposal ${proposal.id} stopped being approved during the application`);
+    }
+
+    recordEvent(db, {
+      type: 'graph_version.applied',
+      project_id: proposal.project_id,
+      execution_id: null,
+      entity: { type: 'graph_version', id: versionId },
+      actor,
+      occurred_at: moment,
+      data: { graph_id: proposal.graph_id, proposal_id: proposal.id },
+    });
+  })();
+
+  const updated = getProposal(db, proposal.id);
+  if (updated === undefined) throw new Error(`proposal ${proposal.id} is gone`);
+
+  const version = getVersionSummary(db, versionId, proposal.project_id);
+  if (version === undefined) throw new Error(`version ${versionId} is gone`);
+
+  return { proposal: updated, version };
+}
+
+/**
+ * The still-applied proposal that put a version in force most recently
+ * (t1594, FR14): the greatest `graph_version.applied` event of that version,
+ * project and lineage whose proposal is still `applied`.
+ *
+ * @param db Open database.
+ * @param where The version, its lineage and its project.
+ * @returns That proposal's id, or `undefined` when no applied proposal did.
+ */
+export function latestProposalInForce(
+  db: Database,
+  where: { projectId: number; graphId: string; versionId: string },
+): number | undefined {
+  const row = db
+    .prepare(
+      `SELECT p.id AS id
+         FROM event e
+         JOIN proposal p
+           ON p.id = json_extract(e.data, '$.proposal_id')
+          AND p.project_id = e.project_id
+        WHERE e.type = 'graph_version.applied'
+          AND e.project_id = ?
+          AND e.entity_type = 'graph_version'
+          AND e.entity_id = ?
+          AND json_extract(e.data, '$.graph_id') = ?
+          AND p.graph_id = ?
+          AND p.status = 'applied'
+          AND p.applied_version_id = e.entity_id
+        ORDER BY e.id DESC
+        LIMIT 1`,
+    )
+    .get(where.projectId, where.versionId, where.graphId, where.graphId) as { id: number } | undefined;
+  return row?.id;
 }
 
 /**

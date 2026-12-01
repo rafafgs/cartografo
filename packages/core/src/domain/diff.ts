@@ -8,15 +8,22 @@
  * vocabulary a proposal already carries, each op with its inverse, and never a
  * line diff.
  *
- * Three boundaries, all deliberate:
+ * Two functions, and the difference between them is the point (t1594):
  *
- * - **Only `nodes` and `edges` are diffed.** `problem_class`, `lineage`,
- *   `metadata`, `initial_node` and `final_nodes` have no operation that can
- *   express a change to
- *   them, and `applyOperations` never mutates them either. That happens to be
- *   exactly the D13 behaviour promotion and offer need: whatever the direction,
- *   the TARGET keeps its own identity — a base stays a base and a variant stays a
- *   variant, with no special case anywhere.
+ * - **`diffGraphs` diffs only `nodes` and `edges`**, and its additions land at
+ *   the end of each array. That is exactly the D13 behaviour promotion and
+ *   offer need: whatever the direction, the TARGET keeps its own identity and
+ *   its own graph-level configuration — a base stays a base and a variant stays
+ *   a variant, with no special case anywhere.
+ * - **`diffDocuments` diffs the whole document** except `problem_class`,
+ *   `lineage` and `project_id`: every other root field becomes a
+ *   `change_graph_field`, and a `reorder_nodes` / `reorder_edges` puts the
+ *   arrays in `to`'s order. Applying it to `from` reproduces `to`'s hash, which
+ *   is what `graph propose` needs — the version it ends on is the file it was
+ *   given.
+ *
+ * Further boundaries, all deliberate:
+ *
  * - **Comparison is canonical, never `===` or a raw `JSON.stringify`.** Key order
  *   carries no meaning in a graph document (`domain/hash.ts`), so two nodes
  *   differing only in it are the same node, and emitting an operation for that
@@ -27,7 +34,7 @@
  *   merge that preserves both sides is real future work, not a silent behaviour
  *   of this function.
  *
- * The emission order is fixed and is part of the contract: every node removal in
+ * The emission order of `diffGraphs` is fixed and is part of the contract: every node removal in
  * `from` order, then every node addition in `to` order, then every field swap in
  * `to` order, then the edge removals in `from` order and the edge additions in
  * `to` order. Removals before additions is what lets a swap (remove + re-add of
@@ -45,7 +52,11 @@ import type { GraphDocument, GraphEdge, GraphNode } from './graph.ts';
 import { canonicalSerialize } from './hash.ts';
 import {
   CHANGEABLE_FIELDS,
+  RESERVED_GRAPH_FIELDS,
+  applyOperations,
+  type ChangeGraphFieldOperation,
   type ChangeableField,
+  type EdgeEnds,
   type Operation,
 } from './operations.ts';
 
@@ -254,6 +265,99 @@ export function diffGraphs(from: GraphDocument, to: GraphDocument): Operation[] 
   // (e) edge additions, in `to` order.
   for (const edge of toEdges) {
     if (differs(endsOf(edge))) operations.push(addEdge(edge));
+  }
+
+  return operations;
+}
+
+/* ------------------------------------------------------------ whole document */
+
+/** One root field's change; an absent side is an omitted key, never `undefined`. */
+function changeGraphField(from: GraphDocument, to: GraphDocument, field: string): Operation {
+  const before = Object.hasOwn(from, field) ? { from: structuredClone(from[field]) } : {};
+  const after = Object.hasOwn(to, field) ? { to: structuredClone(to[field]) } : {};
+  const operation: ChangeGraphFieldOperation = {
+    type: 'change_graph_field',
+    field,
+    ...before,
+    ...after,
+    inverse: {
+      type: 'change_graph_field',
+      field,
+      ...(Object.hasOwn(after, 'to') ? { from: structuredClone(after.to) } : {}),
+      ...(Object.hasOwn(before, 'from') ? { to: structuredClone(before.from) } : {}),
+    },
+  };
+  return operation;
+}
+
+function nodeIds(document: GraphDocument): string[] {
+  return (Array.isArray(document.nodes) ? document.nodes : []).map((node) => node.id);
+}
+
+function edgeEnds(document: GraphDocument): EdgeEnds[] {
+  return (Array.isArray(document.edges) ? document.edges : []).map((edge) => ({ from: edge.from, to: edge.to }));
+}
+
+/**
+ * Computes the semantic diff that turns `from` into `to`, whole document.
+ *
+ * In this fixed order: (a) one `change_graph_field` per differing root field,
+ * sorted by name — compared canonically, and never for `problem_class`,
+ * `lineage`, `nodes`, `edges` or `project_id`; (b) `diffGraphs(from, to)`;
+ * (c) one `reorder_nodes` when the node ids after (a) and (b) are not in `to`'s
+ * order; (d) one `reorder_edges` when the edge ends are not.
+ *
+ * The property it guarantees: applying the result to `from` hashes to `to`
+ * with `project_id` removed and `from`'s own `problem_class` and `lineage` —
+ * so the list is empty exactly when that hash is already `from`'s.
+ *
+ * @param from The lineage's current snapshot.
+ * @param to The document the lineage should end on.
+ * @returns Operations, each with its inverse.
+ */
+export function diffDocuments(from: GraphDocument, to: GraphDocument): Operation[] {
+  const fields = [...new Set([...Object.keys(from), ...Object.keys(to)])]
+    .filter((field) => !RESERVED_GRAPH_FIELDS.includes(field))
+    .sort();
+
+  const operations: Operation[] = [];
+  for (const field of fields) {
+    const presence = Object.hasOwn(from, field) === Object.hasOwn(to, field);
+    if (presence && same(from[field], to[field])) continue;
+    operations.push(changeGraphField(from, to, field));
+  }
+
+  operations.push(...diffGraphs(from, to));
+
+  // Where (a) and (b) leave the arrays: additions at the end, everything else
+  // where it was. The reorders are computed off that document, not guessed.
+  const reached = applyOperations(from, operations);
+
+  const wantedNodes = nodeIds(to);
+  const reachedNodes = nodeIds(reached);
+  if (wantedNodes.length > 0 && !same(reachedNodes, wantedNodes)) {
+    operations.push({
+      type: 'reorder_nodes',
+      from: reachedNodes,
+      to: wantedNodes,
+      inverse: { type: 'reorder_nodes', from: [...wantedNodes], to: [...reachedNodes] },
+    });
+  }
+
+  const wantedEdges = edgeEnds(to);
+  const reachedEdges = edgeEnds(reached);
+  if (wantedEdges.length > 0 && !same(reachedEdges, wantedEdges)) {
+    operations.push({
+      type: 'reorder_edges',
+      from: reachedEdges,
+      to: wantedEdges,
+      inverse: {
+        type: 'reorder_edges',
+        from: structuredClone(wantedEdges),
+        to: structuredClone(reachedEdges),
+      },
+    });
   }
 
   return operations;

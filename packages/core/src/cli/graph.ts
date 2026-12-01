@@ -16,23 +16,30 @@
  * edit has registered nothing, and BEFORE the diff is acted on, so a graph that
  * did not change still registers a manifest the registry lacks.
  *
- * The operations come from `domain/diff.ts`'s `diffGraphs`, the same semantic
- * diff `routes/proposals.ts` trusts, and `--dry-run` runs the core's own
- * `applyOperations` + `validateGraph` locally, so its verdict is the one `/apply`
- * would reach. Importing from `../domain/` is `import.ts`'s precedent.
+ * The operations come from `domain/diff.ts`'s `diffDocuments` (t1594): the
+ * WHOLE document, graph-level fields and array order included, so the version
+ * the lineage ends on is the hash of the file — the same id a fresh `import` of
+ * it gets. `--dry-run` runs the core's own `applyOperations` + `validateGraph`
+ * locally, so its verdict is the one `/apply` would reach, and prints that
+ * resulting id. Importing from `../domain/` is `import.ts`'s precedent.
+ *
+ * A file that repeats a node id is refused before anything else: a node id is
+ * the document's identity, and no diff can say which of the two is meant.
  *
  * The frozen fields are the page's (`FROZEN_NODE_FIELDS`), but a file has no
  * missing control to enforce them, so they are checked here before any diff:
  *
- * - `id` is paired by ARRAY POSITION over the shared prefix — the only
- *   correlation a raw file offers across an edit. Known limitation: inserting or
- *   deleting a node mid-array shifts the positions after it and trips the same
- *   refusal; append at the end and delete from the end.
+ * - `id`: a rename is read where position `i` holds an id the file does not
+ *   have anywhere, and the file's id at `i` is one the snapshot does not have
+ *   anywhere. Inserting, deleting or reordering nodes mid-array is accepted. The
+ *   cost: a rename combined with an insertion that shifts positions reads as
+ *   remove + add, which `--dry-run` shows.
  * - `engine` is compared on every id both documents share. The core allows a
  *   `change_node_field` on it; the page treats it as execution policy, and this
  *   command matches the page.
- * - `node_type` is not refused: `diffGraphs` already turns a changed type into a
- *   `remove_node` + `add_node` pair, which is the page's own escape hatch.
+ * - `node_type` is not refused: the diff already turns a changed type into a
+ *   `remove_node` + `add_node` pair (and a reorder keeps the node in place),
+ *   which is the page's own escape hatch.
  *
  * The option-parsing primitives, `errorText`, `renderOperations` and
  * `resolveOperator` come from `cli/proposals.ts`: that module does not import
@@ -44,8 +51,9 @@
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { diffGraphs } from '../domain/diff.ts';
+import { diffDocuments } from '../domain/diff.ts';
 import { validateGraph, type GraphDocument, type GraphNode } from '../domain/graph.ts';
+import { hashSnapshot } from '../domain/hash.ts';
 import { ApplicationError, applyOperations, type Operation } from '../domain/operations.ts';
 import { isObject } from '../util/is-object.ts';
 import { line, registerBundleSkills, verifyBundle } from './import.ts';
@@ -167,8 +175,12 @@ function frozenViolations(loaded: unknown, edited: unknown): string[] {
   const after = nodesOf(edited);
   const problems: string[] = [];
 
+  const loadedIds = new Set(before.map((node) => node.id));
+  const fileIds = new Set(after.map((node) => node.id));
   for (let position = 0; position < Math.min(before.length, after.length); position += 1) {
-    if (before[position].id !== after[position].id) {
+    // A shifted position is not a rename: only an id that vanished, replaced at
+    // the same place by an id that is new, reads as one.
+    if (!fileIds.has(before[position].id) && !loadedIds.has(after[position].id)) {
       problems.push(
         `node at position ${position} appears to have been renamed from ${quoted(before[position].id)} to ${quoted(after[position].id)} — id is frozen; remove the node and add a new one instead`,
       );
@@ -187,6 +199,20 @@ function frozenViolations(loaded: unknown, edited: unknown): string[] {
   }
 
   return problems;
+}
+
+/**
+ * Every node id the file carries more than once, in the order first repeated.
+ */
+function repeatedIds(document: unknown): string[] {
+  const seen = new Set<string>();
+  const repeated: string[] = [];
+  for (const node of nodesOf(document)) {
+    const id = String(node.id);
+    if (seen.has(id) && !repeated.includes(id)) repeated.push(id);
+    seen.add(id);
+  }
+  return repeated;
 }
 
 /* ---------------------------------------------------------------- propose */
@@ -253,6 +279,7 @@ function dryRun(loaded: GraphDocument, operations: Operation[]): number {
     printReport(report);
     return 1;
   }
+  process.stdout.write(`resulting version: ${hashSnapshot(document)}\n`);
   process.stdout.write('dry run: the edit applies and passes the soundness gate; nothing was sent\n');
   return 0;
 }
@@ -297,6 +324,17 @@ async function runPropose(args: string[], ctx: GraphContext): Promise<number> {
     throw new UsageError('graph propose needs --graph: the file carries no problem_class to default to');
   }
 
+  // Before any request and before any manifest is registered: a repeated id
+  // leaves no way to say which node the lineage should end on.
+  const repeated = repeatedIds(edited);
+  if (repeated.length > 0) {
+    for (const id of repeated) {
+      process.stderr.write(`cartografo: node id ${quoted(id)} appears more than once in the file — every node id has to be unique\n`);
+    }
+    process.stderr.write('cartografo: nothing was sent to the control plane\n');
+    return 1;
+  }
+
   // Before any request, like `import`: a bundle with a broken pin never becomes
   // one (D4), and the output is the same.
   if (bundle !== null) {
@@ -338,7 +376,7 @@ async function runPropose(args: string[], ctx: GraphContext): Promise<number> {
     }
   }
 
-  const operations = diffGraphs(loaded, edited as unknown as GraphDocument);
+  const operations = diffDocuments(loaded, edited as unknown as GraphDocument);
   if (operations.length === 0) {
     process.stdout.write('no change to propose\n');
     return 0;

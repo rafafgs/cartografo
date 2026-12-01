@@ -104,11 +104,13 @@ import {
   findPendingProposalByDedupeKey,
   getProposal,
   createProposal,
+  latestProposalInForce,
   listProposals,
   proposalStatusColumn,
   recordVerdict,
   rejectProposal,
   rejectProposalByHuman,
+  reactivateVersion,
   revertProposal,
   type Proposal,
 } from '../repositories/proposals.ts';
@@ -714,17 +716,40 @@ async function apply(
     };
   }
 
+  // The hash IS the version's identity, so a result that is already a version
+  // of this project is never written twice (t1594, FR13). Three cases:
+  //
+  // - it is the current version: the operations have no effect;
+  // - it belongs to ANOTHER lineage: one row cannot belong to two, so refused;
+  // - it is an earlier version of THIS lineage: the version is already
+  //   written, so applying moves the pointer back to it and nothing else.
   const versionId = hashSnapshot(document);
-  if (getVersion(db, versionId, projectOf(proposal)) !== undefined) {
-    // The hash IS the version's identity: a result identical to an already
-    // known version is not a new version, it is a proposal with no effect.
-    const noEffect = {
-      error: 'version_without_effect',
-      message: 'the operations produce a snapshot that already exists in the lineage',
-      existing_version: versionId,
+  const existing = getVersion(db, versionId, projectOf(proposal));
+  if (existing !== undefined) {
+    if (versionId === proposal.target_version || existing.graph_id !== proposal.graph_id) {
+      const noEffect =
+        versionId === proposal.target_version
+          ? {
+              error: 'version_without_effect',
+              message: 'the operations leave the current version unchanged',
+              existing_version: versionId,
+            }
+          : {
+              error: 'version_without_effect',
+              message: `the operations produce a snapshot that already exists in another lineage ("${existing.graph_id}")`,
+              existing_version: versionId,
+              existing_graph_id: existing.graph_id,
+            };
+      reply.code(422);
+      return { ...noEffect, proposal: rejectProposal(db, proposal.id, noEffect) };
+    }
+
+    const reactivated = reactivateVersion(db, { proposal, versionId, actor: body.actor });
+    return {
+      proposal: reactivated.proposal,
+      graph: getGraph(db, proposal.graph_id, projectOf(proposal)),
+      graph_version: reactivated.version,
     };
-    reply.code(422);
-    return { ...noEffect, proposal: rejectProposal(db, proposal.id, noEffect) };
   }
 
   // The third gate's answer, recomputed over the document the operations
@@ -813,6 +838,29 @@ async function revert(
       {
         applied_version_id: proposal.applied_version_id,
         current_version: graph.current_version_id,
+      },
+    );
+  }
+
+  // A version can be put in force more than once since t1594 (a proposal may
+  // return the lineage to an earlier version). Only the proposal that put the
+  // current version in force MOST RECENTLY is its counterpart; reverting an
+  // older one would skip the proposals applied after it.
+  const inForce = graph.current_version_id;
+  const latest =
+    inForce === null
+      ? undefined
+      : latestProposalInForce(db, { projectId: projectOf(proposal), graphId: proposal.graph_id, versionId: inForce });
+  if (latest !== undefined && latest !== proposal.id) {
+    return refusal(
+      reply,
+      409,
+      'stale_proposal',
+      `proposal #${latest} put this version in force after this one did; revert that one first`,
+      {
+        applied_version_id: proposal.applied_version_id,
+        current_version: graph.current_version_id,
+        superseded_by_proposal_id: latest,
       },
     );
   }

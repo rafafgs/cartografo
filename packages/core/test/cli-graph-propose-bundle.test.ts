@@ -290,12 +290,22 @@ test('AT5 — a manifest the registry refuses stops the command before any propo
 });
 
 test('AT6 — a frozen-field refusal comes before any manifest is registered', async (t) => {
-  // The first node moves to the end of the array: every id shifts by position.
+  // The first node is renamed in place, consistently, so the bundle stays
+  // sound on its own. (Before t1594 this moved the first node to the end; a
+  // reorder is now accepted (FR10), so the frozen refusal this test needs is
+  // an in-place rename.)
   const directory = bundleCopy(t);
   const graphFile = path.join(directory, 'graph.json');
   const graph = readJson(graphFile);
   const nodes = graph.nodes as Json[];
-  graph.nodes = [...nodes.slice(1), nodes[0]];
+  const was = String(nodes[0].id);
+  const renamed = `${was}-renamed`;
+  nodes[0].id = renamed;
+  for (const edge of graph.edges as Json[]) {
+    if (edge.from === was) edge.from = renamed;
+    if (edge.to === was) edge.to = renamed;
+  }
+  if (graph.initial_node === was) graph.initial_node = renamed;
   writeJson(graphFile, graph);
   const plane = await startFakeControlPlane(t, lineagePlane());
 
@@ -327,13 +337,15 @@ test('AT7 — --dry-run with a directory sends no POST and prints no skills line
   });
 
   await t.test('an unsound edit exits 1 with invalid_graph', async (inner) => {
-    // The diff carries only nodes and edges, so an edit to `initial_node` is
-    // invisible to it. The lineage here starts at another node: the bundle is
-    // sound on its own, the edit applied to the lineage is not.
+    // The bundle is sound on its own, the edit applied to the lineage is not.
+    // Since t1594 the diff carries every root field except the lineage's own
+    // identity, which the result keeps from the lineage. So the lineage here
+    // lacks `lineage`, and the result lacks it too. (Before t1594 this fixture
+    // moved the lineage's `initial_node`, which the diff no longer ignores.)
     const directory = bundleCopy(inner);
     editDescription(directory);
     const snapshot = readJson(path.join(FACTORY_BUNDLE, 'graph.json'));
-    snapshot.initial_node = 'develop';
+    delete snapshot.lineage;
     const plane = await startFakeControlPlane(inner, lineagePlane(snapshot));
 
     const run = await propose(plane, [directory, '--dry-run']);

@@ -6,10 +6,14 @@
  * a proposal ("adds a red-team gate before deploying") instead of reading a
  * patch, and what gives any change a way back.
  *
- * Five operations, the minimum that proves the apply/soundness/revert cycle of
- * the acceptance criteria. This is NOT the topographer's final vocabulary:
- * growing is additive, and the rule of two consumers says to wait for t110 to
- * push with a real case before freezing.
+ * Five operations were the minimum that proved the apply/soundness/revert cycle
+ * of the acceptance criteria. t1594 appended three, because `graph propose`
+ * has to end on the version id of the file it was given and the hash covers the
+ * whole document, array order included: `change_graph_field` sets or deletes a
+ * root field (`metadata`, `initial_node`, any key this package does not know
+ * yet), and `reorder_nodes` / `reorder_edges` put the arrays in the file's
+ * order. This is still NOT the topographer's final vocabulary: growing is
+ * additive, and the rule of two consumers says to wait before freezing.
  *
  * Two deliberate boundaries:
  *
@@ -23,7 +27,7 @@
  *   operation; nobody applies it yet.
  *
  * The whole vocabulary is English since D20's third child (t228,
- * `docs/spec/glossary-wire.md` §3): the five type names (`add_node`, …), the
+ * `docs/spec/glossary-wire.md` §3): the type names (`add_node`, …), the
  * operation's OWN keys (`node`, `node_id`, `edge`, `field`, the before/after
  * pair `from`/`to`, `inverse`) and the validation report (`valid`, `errors`,
  * `code`, `message`). What an operation CARRIES had already moved with the
@@ -142,6 +146,46 @@ export interface ChangeNodeFieldInverse {
   to: unknown;
 }
 
+/** Root fields `change_graph_field` may never touch: identity, the arrays, the scope. */
+export const RESERVED_GRAPH_FIELDS = Object.freeze([
+  'problem_class',
+  'lineage',
+  'nodes',
+  'edges',
+  'project_id',
+  '__proto__',
+]);
+
+/**
+ * Before/after pair of a root field (t1594). An ABSENT key means the document
+ * does not have the field on that side — which is why both are optional and
+ * never hold `undefined`, a value JSON cannot carry. `null` is an ordinary value.
+ */
+export interface ChangeGraphFieldInverse {
+  type: 'change_graph_field';
+  field: string;
+  from?: unknown;
+  to?: unknown;
+}
+
+export interface ReorderNodesInverse {
+  type: 'reorder_nodes';
+  from: string[];
+  to: string[];
+}
+
+/** An edge in a reorder, named by its ends; parallel edges are told apart by occurrence. */
+export interface EdgeEnds {
+  from: string;
+  to: string;
+}
+
+export interface ReorderEdgesInverse {
+  type: 'reorder_edges';
+  from: EdgeEnds[];
+  to: EdgeEnds[];
+}
+
 export interface AddNodeOperation {
   type: 'add_node';
   node: GraphNode;
@@ -176,30 +220,67 @@ export interface ChangeNodeFieldOperation {
   inverse: ChangeNodeFieldInverse;
 }
 
+export interface ChangeGraphFieldOperation {
+  type: 'change_graph_field';
+  field: string;
+  /** Absent: the field was not in the document. */
+  from?: unknown;
+  /** Absent: applying deletes the field. */
+  to?: unknown;
+  inverse: ChangeGraphFieldInverse;
+}
+
+export interface ReorderNodesOperation {
+  type: 'reorder_nodes';
+  /** Documentary: the order before. Applying checks `to` against the snapshot. */
+  from: string[];
+  to: string[];
+  inverse: ReorderNodesInverse;
+}
+
+export interface ReorderEdgesOperation {
+  type: 'reorder_edges';
+  from: EdgeEnds[];
+  to: EdgeEnds[];
+  inverse: ReorderEdgesInverse;
+}
+
 /** A semantic operation with its inverse. */
 export type Operation =
   | AddNodeOperation
   | RemoveNodeOperation
   | AddEdgeOperation
   | RemoveEdgeOperation
-  | ChangeNodeFieldOperation;
+  | ChangeNodeFieldOperation
+  | ChangeGraphFieldOperation
+  | ReorderNodesOperation
+  | ReorderEdgesOperation;
 
-/** The five types, in the order the specification presents them. */
+/** The eight types, in the order the specification presents them; t1594 appended the last three. */
 export const OPERATION_TYPES = Object.freeze([
   'add_node',
   'remove_node',
   'add_edge',
   'remove_edge',
   'change_node_field',
+  'change_graph_field',
+  'reorder_nodes',
+  'reorder_edges',
 ]);
 
-/** Which type undoes which. `change_node_field` is its own inverse (from/to swapped). */
+/**
+ * Which type undoes which. The field swaps and the reorders are their own
+ * inverse, with the two sides swapped.
+ */
 const EXPECTED_INVERSE: Record<string, string> = {
   add_node: 'remove_node',
   remove_node: 'add_node',
   add_edge: 'remove_edge',
   remove_edge: 'add_edge',
   change_node_field: 'change_node_field',
+  change_graph_field: 'change_graph_field',
+  reorder_nodes: 'reorder_nodes',
+  reorder_edges: 'reorder_edges',
 };
 
 /** A shape problem in the operation. */
@@ -343,9 +424,45 @@ function checkBody(type: string, body: PlainObject, role: string, note: Note): v
         }
       }
       break;
+    case 'change_graph_field':
+      // The list of fields is open on purpose, so a root key this package does
+      // not know yet still travels; only identity, the arrays and the scope are out.
+      if (!isFilledText(body.field) || RESERVED_GRAPH_FIELDS.includes(body.field)) {
+        note(
+          'field_not_changeable',
+          `${role} "change_graph_field": "field" has to name a root field other than ${RESERVED_GRAPH_FIELDS.join(', ')}`,
+        );
+      }
+      if (!Object.hasOwn(body, 'from') && !Object.hasOwn(body, 'to')) {
+        note(
+          'missing_required_field',
+          `${role} "change_graph_field": at least one of "from" and "to" has to be present`,
+        );
+      }
+      break;
+    case 'reorder_nodes':
+    case 'reorder_edges': {
+      const valid = type === 'reorder_nodes' ? isFilledText : isEdgeEnds;
+      for (const key of ['from', 'to']) {
+        const list = body[key];
+        if (!Array.isArray(list) || list.length === 0 || !list.every(valid)) {
+          note(
+            'invalid_field',
+            type === 'reorder_nodes'
+              ? `${role} "reorder_nodes": "${key}" has to be a non-empty list of node ids`
+              : `${role} "reorder_edges": "${key}" has to be a non-empty list of {from, to}`,
+          );
+        }
+      }
+      break;
+    }
     default:
       break;
   }
+}
+
+function isEdgeEnds(value: unknown): boolean {
+  return isObject(value) && isFilledText(value.from) && isFilledText(value.to);
 }
 
 /** The inverse has to undo THE SAME target — an inverse of another node is not an inverse. */
@@ -403,6 +520,12 @@ function checkInverseTarget(
         incompatible(
           `has to change the same field of the same node ("${String(operation.node_id)}"."${String(operation.field)}")`,
         );
+      }
+      break;
+    }
+    case 'change_graph_field': {
+      if (inverse.field !== operation.field) {
+        incompatible(`has to change the same root field ("${String(operation.field)}")`);
       }
       break;
     }
@@ -515,8 +638,78 @@ export function applyOperations(
         (node as PlainObject)[operation.field] = structuredClone(operation.to);
         break;
       }
+      case 'change_graph_field': {
+        const root = result as PlainObject;
+        if (Object.hasOwn(operation, 'to')) {
+          root[operation.field] = structuredClone(operation.to);
+          break;
+        }
+        if (!Object.hasOwn(root, operation.field)) {
+          throw new ApplicationError(
+            'unknown_field',
+            `root field "${operation.field}" does not exist in the snapshot, so it cannot be removed`,
+            operation.field,
+          );
+        }
+        delete root[operation.field];
+        break;
+      }
+      case 'reorder_nodes':
+        result.nodes = reorderNodes(result.nodes, operation.to);
+        break;
+      case 'reorder_edges':
+        result.edges = reorderEdges(result.edges, operation.to);
+        break;
     }
   });
 
   return result;
+}
+
+/**
+ * The nodes in the order `wanted` names, which has to be exactly the current
+ * ids, each once. Anything else is a reorder written against another version.
+ */
+function reorderNodes(nodes: GraphNode[], wanted: readonly string[]): GraphNode[] {
+  const mismatch = (): ApplicationError =>
+    new ApplicationError(
+      'order_mismatch',
+      `the node order [${wanted.join(', ')}] does not name exactly the snapshot's nodes [${nodes.map((node) => node.id).join(', ')}]`,
+      [...wanted],
+    );
+
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  if (byId.size !== nodes.length || wanted.length !== nodes.length || new Set(wanted).size !== wanted.length) {
+    throw mismatch();
+  }
+  return wanted.map((id) => {
+    const node = byId.get(id);
+    if (node === undefined) throw mismatch();
+    return node;
+  });
+}
+
+/**
+ * The edges in the order `wanted` names. Each reference takes the next unused
+ * edge with those ends, in current order — so two parallel edges keep their
+ * relative order — and every edge has to be taken exactly once.
+ */
+function reorderEdges(edges: GraphEdge[], wanted: readonly EdgeEnds[]): GraphEdge[] {
+  const mismatch = (): ApplicationError =>
+    new ApplicationError(
+      'order_mismatch',
+      `the edge order [${wanted.map((edge) => `${edge.from}→${edge.to}`).join(', ')}] does not name exactly the snapshot's edges [${edges.map((edge) => `${edge.from}→${edge.to}`).join(', ')}]`,
+      wanted.map((edge) => ({ from: edge.from, to: edge.to })),
+    );
+
+  if (wanted.length !== edges.length) throw mismatch();
+  const used = new Set<number>();
+  return wanted.map((reference) => {
+    const position = edges.findIndex(
+      (edge, index) => !used.has(index) && edge.from === reference.from && edge.to === reference.to,
+    );
+    if (position === -1) throw mismatch();
+    used.add(position);
+    return edges[position];
+  });
 }

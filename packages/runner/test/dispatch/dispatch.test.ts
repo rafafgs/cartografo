@@ -7082,13 +7082,14 @@ test("t332 — a shell node advances, fails and is refused through the paths eve
   /**
    * A command that exits 0 and reports nothing usable (AT3).
    *
-   * The path this lands on is t333's, not a shell one: a fence whose contents
-   * are not JSON leaves `parseNodeResult` with nothing, `/finish` closes a
+   * The path this lands on is t333's, not a shell one: a command that prints no
+   * fence at all leaves `parseNodeResult` with nothing, `/finish` closes a
    * session that reported NOTHING against the `output` schema the node's skill
    * pins, and the control plane refuses it — the same refusal an agent session
    * gets for the same silence, with the missing fields quoted. That is the whole
    * claim of FR10: the report protocol is the report protocol, and the engine
-   * that produced it is not a term in it.
+   * that produced it is not a term in it. (A fence whose contents are not JSON
+   * is a different case since t1580: a failed attempt, retried under the cap.)
    */
   await parent.test(
     "AT3 — a command that exits 0 with no usable report is refused like any other silence",
@@ -7101,7 +7102,7 @@ test("t332 — a shell node advances, fails and is refused through the paths eve
       const job = await jobOnTheGate("shell-node-says-nothing", 3322);
 
       await dispatchWith(workDir, {
-        SHELL_NODE_REPORT: "garbled",
+        SHELL_NODE_REPORT: "none",
       })(job.id);
 
       const stuck = await jobNow(job.id);

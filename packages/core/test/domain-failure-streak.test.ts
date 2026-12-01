@@ -123,3 +123,41 @@ test('t1541 AT4 — a mixed run counts both and lists only the timed-out ones', 
       'Read the transcripts of those sessions, fix what they point at, and unblock.',
   );
 });
+
+const INVALID_TAIL =
+  'was not valid JSON, so nothing was recorded.';
+const REMEDY = 'Running the node again is the remedy: unblock the job.';
+
+test('t1580 AT16 — a run closed by an invalid report says so, with and without the parse error', async () => {
+  const { failureStreakReason } = await loadStreak();
+  const run = [session(31, 'failed'), session(32, 'failed'), session(33, 'failed')];
+
+  assert.equal(
+    failureStreakReason('objectify', run, {
+      sessionId: 33,
+      error: "Expected ',' or '}' after property value in JSON at position 31 (line 2 column 2)",
+    }),
+    `Node \`objectify\` failed 3 sessions in a row${TAIL}. The report of the last one, ` +
+      `session 33, ${INVALID_TAIL} Parse error: Expected ',' or '}' after property value in ` +
+      `JSON at position 31 (line 2 column 2). ${REMEDY}`,
+  );
+
+  assert.equal(
+    failureStreakReason('objectify', run, { sessionId: 33, error: null }),
+    `Node \`objectify\` failed 3 sessions in a row${TAIL}. The report of the last one, ` +
+      `session 33, ${INVALID_TAIL} ${REMEDY}`,
+    'no Parse error sentence when there is no error',
+  );
+
+  assert.equal(
+    failureStreakReason(
+      'objectify',
+      [session(41, 'timed_out', 'silence', 4000), session(42, 'failed'), session(43, 'failed')],
+      { sessionId: 43, error: 'the JSON object never closes' },
+    ),
+    `Node \`objectify\` failed or timed out 3 sessions in a row (1 timed out, 2 failed)${TAIL}. ` +
+      'Timed out: session 41 ran 4s (silence). The report of the last one, session 43, ' +
+      `${INVALID_TAIL} Parse error: the JSON object never closes. ${REMEDY}`,
+    'a run with a timeout keeps the Timed out list',
+  );
+});

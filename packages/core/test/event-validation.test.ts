@@ -513,6 +513,22 @@ test('t296 AT1 — `failure_kind` carries the quota refusal, and still refuses t
   );
 });
 
+/**
+ * The third failure kind (t1580): a session that completed and printed a report
+ * that is not valid JSON. The set stays closed.
+ */
+test('t1580 AT17 — `failure_kind` carries invalid_report, and still refuses an invented kind', () => {
+  assert.equal(
+    requireValidData('session.finished', { status: 'failed', failure_kind: 'invalid_report' })
+      .failure_kind,
+    'invalid_report',
+  );
+
+  for (const invented of ['invalid_json', 'malformed_report']) {
+    refuses('session.finished', { status: 'failed', failure_kind: invented }, 'failure_kind');
+  }
+});
+
 /* -------------------------------------------------------------------------- */
 /* t196 — the five types the taxonomy declared and nobody recorded.            */
 /*                                                                             */

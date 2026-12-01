@@ -1,0 +1,4 @@
+### t1580 (developing, unverified)
+
+- Red run: AT11 (valid JSON that fails the schema still blocks with REFUSED) passed before the implementation because it pins existing behaviour. AT3 and AT6 could not pass beforehand: they call describeUnparseableReport and classifyInvalidReport, which did not exist yet, so they failed as assertions naming the missing pieces. AT14 failed before because PATCH /finish answered 400 on the unknown failure_kind. AT8 failed only because AT7's job had already been blocked by the old refusal. Every other new test failed for missing behaviour.
+- resolvePins from @cartografo/test-support replaces any pin it cannot find with a permissive fixture skill whose output is {type: object}, and that skill never refuses a report. To get a real schema refusal (AT11), POST the real skill-do-crossing.json to /v1/skills before calling resolvePins.

@@ -51,7 +51,7 @@
  * unaffected, because it never depended on what `/finish` answered.
  */
 
-import { parseFencedJson } from './parse-fenced-json.ts';
+import { describeLastObjectBlock, parseFencedJson } from './parse-fenced-json.ts';
 
 /** The fence a session closes its turn with. */
 const FENCE = 'resultado';
@@ -101,4 +101,19 @@ function build(payload: unknown): NodeResult | null {
  */
 export function parseNodeResult(output: string): NodeResult | null {
   return parseFencedJson(output, FENCE, build);
+}
+
+/**
+ * Why the last `resultado` object block does not parse, if it does not (t1580).
+ *
+ * The other half of {@link parseNodeResult}'s `null`: it tells a session that
+ * printed no report from one whose report is not valid JSON. Whether that makes
+ * the session a failed attempt is `invalid-report.ts`'s decision, not this one.
+ *
+ * @param output Everything the session printed, decoded into text.
+ * @returns The parse failure, one line of at most 300 characters, or `null`.
+ *   Never throws.
+ */
+export function describeUnparseableReport(output: string): string | null {
+  return describeLastObjectBlock(output, FENCE);
 }

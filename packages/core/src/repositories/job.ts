@@ -34,7 +34,11 @@ import {
   type Event,
 } from '../db/event-validation.ts';
 import type { ProjectedJob } from '../domain/context.ts';
-import { failureStreakReason, type StreakSession } from '../domain/failure-streak.ts';
+import {
+  failureStreakReason,
+  type InvalidReportClosure,
+  type StreakSession,
+} from '../domain/failure-streak.ts';
 import type { ContractProblem, ContractsState, GraphDocument } from '../domain/graph.ts';
 import {
   deriveDispatchHold,
@@ -2033,12 +2037,15 @@ function resolveFailureCeiling(db: Database, row: JobRow): number {
  *   belongs to no streak.
  * @param occurredAt The instant of the closure, so the flag is stamped with the
  *   moment it went up.
+ * @param invalidReport The closing session, when its report was not valid JSON
+ *   (t1580): the reason then says so and quotes the parse failure.
  */
 export function blockOnRepeatedFailure(
   db: Database,
   jobId: number,
   nodeId: string | null,
   occurredAt: string,
+  invalidReport?: InvalidReportClosure,
 ): void {
   if (nodeId === null) return;
 
@@ -2064,7 +2071,7 @@ export function blockOnRepeatedFailure(
   if (run.length < ceiling) return;
 
   // The text is `domain/failure-streak.ts`'s, which reads the run oldest first.
-  const reason = failureStreakReason(nodeId, run.toReversed());
+  const reason = failureStreakReason(nodeId, run.toReversed(), invalidReport);
 
   raiseStreakBlock(db, row, reason, run.length, occurredAt);
 }

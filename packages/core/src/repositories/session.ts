@@ -472,10 +472,13 @@ export interface FinishSessionInput {
    * What KIND of failure this was, when `failed` alone does not say (t265,
    * t296).
    *
-   * Two values. `engine_refusal`: the engine refused the request before
+   * Three values. `engine_refusal`: the engine refused the request before
    * working. `quota`: the ACCOUNT answered `429`, which is not the work's fault
-   * and stops being true by itself. Either one rides in the event and in
-   * nothing else — no column, no field on `GET /v1/sessions` — because the
+   * and stops being true by itself. `invalid_report` (t1580): the session
+   * completed, but the report it printed is not valid JSON — the runner closes
+   * it `failed`, with the parse failure in `error`, so the node runs again.
+   * Each rides in the event and in nothing else — no column, no field on
+   * `GET /v1/sessions` — because the
    * consumers it has are the log, the block reason and the guard below, and
    * promoting it to the projection before a reader exists is how a schema grows
    * fields nobody reads.
@@ -1003,20 +1006,29 @@ export async function finishSession(
     // runner processes, and only this side can see it (D1) — inside the same
     // transaction, so a flag never exists without the closure that raised it.
     //
-    // Two closures ask (t1541). A `failed` one with no `failure_kind`: a kind
-    // present there means the runner is already handling it on its own account —
-    // blocking a refusal (t265) or waiting out a quota (t296) — and a second
-    // owner is how a job ends up blocked with nothing pending, or blocked for an
-    // account that will answer again in an hour. And a `timed_out` one unless it
-    // is an engine refusal, which the runner blocks whatever the status: its
-    // quota cooldown handles only `failed`, so nothing else would limit a
-    // timed-out session flagged `quota`. A session with no job belongs to no
-    // streak at all.
+    // Three closures ask (t1541, t1580). A `failed` one with no `failure_kind`:
+    // a kind present there means the runner is already handling it on its own
+    // account — blocking a refusal (t265) or waiting out a quota (t296) — and a
+    // second owner is how a job ends up blocked with nothing pending, or blocked
+    // for an account that will answer again in an hour. A `failed` one with
+    // `invalid_report`, which the runner does NOT handle: it only retries the
+    // node, so this cap is the one limit on it, counted exactly like a kind-less
+    // failure. And a `timed_out` one unless it is an engine refusal, which the
+    // runner blocks whatever the status: its quota cooldown handles only
+    // `failed`, so nothing else would limit a timed-out session flagged `quota`.
+    // A session with no job belongs to no streak at all.
+    const invalidReport = data.status === 'failed' && data.failure_kind === 'invalid_report';
     const counts =
       (data.status === 'failed' && data.failure_kind === null) ||
+      invalidReport ||
       (data.status === 'timed_out' && data.failure_kind !== 'engine_refusal');
     if (counts && row.job_id !== null) {
-      blockOnRepeatedFailure(db, row.job_id, row.node_id, timestamp);
+      // The closing session picks the words of the block (t1580): only when IT
+      // is the unparseable report does the reason say so.
+      const closing = invalidReport
+        ? { sessionId: id, error: typeof data.error === 'string' ? data.error : null }
+        : undefined;
+      blockOnRepeatedFailure(db, row.job_id, row.node_id, timestamp, closing);
     }
 
     return toSession(readRow(db, id) as SessionRow);

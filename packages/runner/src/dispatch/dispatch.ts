@@ -67,7 +67,9 @@
  * one prompt — so it stops the work on the first occurrence instead of throwing
  * into a loop that buys the same answer again. Every other failed or timed-out
  * session still throws, and the CAP on those lives in the control plane, which is
- * the only side that can count across leases.
+ * the only side that can count across leases. Since t1580 that includes a
+ * completed session whose report is not valid JSON (`invalid-report.ts`): it is
+ * closed `failed` and the node runs again, instead of a refusal on the first.
  *
  * **And a QUOTA is neither of those** (t296). An account at its own limit
  * refuses for a while and then stops, with nobody doing anything: blocking it
@@ -157,6 +159,7 @@ import {
   type ClaudeCodeDispatchOptions,
   type Job,
 } from './options.ts';
+import { classifyInvalidReport, invalidReportMessage } from './invalid-report.ts';
 import { DispatchError, type DispatchOutcome } from './outcome.ts';
 import { parseInputRequest, type InputRequest } from './parse-input-request.ts';
 import { parseNodeResult } from './parse-node-result.ts';
@@ -470,6 +473,9 @@ export function createClaudeCodeDispatch(
       // them and the release does.
       const output = route.decodeSessionText(lines);
       const parsedResult = parseNodeResult(output) ?? undefined;
+      // A report that is not valid JSON fails the attempt (t1580): before the upload and release.
+      const invalid = classifyInvalidReport(outcome, resolved, output);
+      outcome = invalid.outcome;
 
       // A declared output that is a FILE leaves the worktree on its own (t423,
       // FR2). Only for a session that COMPLETED: anything else reported nothing
@@ -546,7 +552,7 @@ export function createClaudeCodeDispatch(
         // plane as "nothing structured was reported" — never a report carrying a
         // bare path into a worktree that no longer exists.
         held.output,
-        undefined,
+        invalid.error,
         held.names,
       );
 
@@ -689,7 +695,9 @@ export function createClaudeCodeDispatch(
       // behind a work that simply stopped moving.
       if (outcome.status !== 'completed') {
         throw new DispatchError(
-          `the session of job ${job.id} ended as "${outcome.status}" (exit ${String(outcome.exitCode)})`,
+          invalid.error === undefined
+            ? `the session of job ${job.id} ended as "${outcome.status}" (exit ${String(outcome.exitCode)})`
+            : invalidReportMessage(job.id, invalid.error),
           outcome.status,
           outcome.exitCode,
         );

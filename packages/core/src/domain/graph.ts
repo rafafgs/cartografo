@@ -262,7 +262,8 @@ export interface GraphDocument {
    *
    * Typed here for the same reason `hooks` is: this package ACTS on the key —
    * `repositories/job.ts` reads it out of the snapshot when a session closes
-   * `failed`. Absent means the default of 3, and it is resolved THERE and never
+   * `failed` (a kind-less one or an `invalid_report`, t1580) or `timed_out`
+   * (t1541). Absent means the default of 3, and it is resolved THERE and never
    * here: validation refusing a document for a field it has no opinion about
    * would break every graph written before this one existed.
    */

@@ -89,10 +89,11 @@
           "enum": [
             "engine_refusal",
             "quota",
+            "invalid_report",
             null
           ],
-          "description": "What KIND of failure this was, when the status alone does not say (t265, t296). The same move as timeout_reason, applied to the other ambiguous status: a crash, an engine that REFUSED to answer and an account that answered 429 all end up in failed, and the three deserve different answers — a crash is worth retrying now, a refusal reproduces identically on every retry (measured in t198: the same prompt refused four times in a row before the fifth session worked), and a quota heals itself at a known instant (measured in t296: three attempts in twenty seconds, US$9.3, and a job flagged 'consecutive failures' for an account that was merely at its limit). A closed set because the word is OURS: a second value entered when a second kind of failure was measured, never because an engine invented one. null/absent when the adapter reported no kind at all — never deduced from the exit code, which is precisely what all three have in common.",
-          "examples": ["engine_refusal", "quota", null]
+          "description": "What KIND of failure this was, when the status alone does not say (t265, t296). The same move as timeout_reason, applied to the other ambiguous status: a crash, an engine that REFUSED to answer and an account that answered 429 all end up in failed, and the three deserve different answers — a crash is worth retrying now, a refusal reproduces identically on every retry (measured in t198: the same prompt refused four times in a row before the fifth session worked), and a quota heals itself at a known instant (measured in t296: three attempts in twenty seconds, US$9.3, and a job flagged 'consecutive failures' for an account that was merely at its limit). A closed set because the word is OURS: a second value entered when a second kind of failure was measured, never because an engine invented one. The third, invalid_report (t1580), is the runner's own: the session completed, but the report it printed in its resultado block is not valid JSON (measured in data-engineering-factory#66: 1 run in 80, one comma missing). The runner closes it failed, with the parse failure in error, so the node runs again; the control plane's streak guard counts it like a failed closure with no kind. null/absent when the adapter reported no kind at all — never deduced from the exit code, which is precisely what all three engine outcomes have in common.",
+          "examples": ["engine_refusal", "quota", "invalid_report", null]
         },
         "refusal_category": {
           "type": [
@@ -143,7 +144,7 @@
           ],
           "minLength": 1,
           "maxLength": 8000,
-          "description": "Why the RUNNER closed the session on its own account (t1313). Present only on the closure the runner makes after a failure past the engine's end — an artifact upload, a decode of the session text, a release that threw before the ordinary closure ran — and then the status is failed with no failure_kind, so the control plane's streak guard counts it. The error's text as the runner described it (the runner cuts it at 2000 characters; 8000 is this envelope's own ceiling). Recorded in the event only: no column and no field on GET /v1/sessions. null/absent on every other closure, which is also what every event written before the field reads as.",
+          "description": "Why the RUNNER closed the session on its own account (t1313). Present only on the closure the runner makes after a failure past the engine's end — an artifact upload, a decode of the session text, a release that threw before the ordinary closure ran — and then the status is failed with no failure_kind, so the control plane's streak guard counts it. Also present on a failed closure with failure_kind invalid_report (t1580), where it carries the parse failure of the report: the parser's own message, one line of at most 300 characters, or 'the JSON object never closes'. The error's text as the runner described it (the runner cuts it at 2000 characters; 8000 is this envelope's own ceiling). Recorded in the event only: no column and no field on GET /v1/sessions. null/absent on every other closure, which is also what every event written before the field reads as.",
           "examples": ["UploadError: POST /v1/sessions/25/artifacts answered 502", null]
         }
       },

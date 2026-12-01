@@ -140,11 +140,13 @@ export interface Outcome {
   /**
    * What KIND of failure this was, when the status alone does not say (t265).
    *
-   * Today one value: the engine refused to answer. Same reading as the two
-   * fields above — absent is "the adapter reported no kind", it is recorded as
-   * `null`, and it is never inferred from the exit code.
+   * The adapter's kinds — an engine refusal, a quota — plus one only the
+   * dispatch sets: `invalid_report` (t1580), a completed session whose report
+   * is not valid JSON (`invalid-report.ts`). Same reading as the two fields
+   * above — absent is "nobody reported a kind", it is recorded as `null`, and
+   * it is never inferred from the exit code.
    */
-  failureKind?: SessionFinishDetail['failureKind'];
+  failureKind?: SessionFinishDetail['failureKind'] | 'invalid_report';
   /** How the engine classified its own refusal, when it did (t265). */
   refusalCategory?: SessionFinishDetail['refusalCategory'];
 }
@@ -405,8 +407,9 @@ export interface FinishVerdict {
  *   writes for a report the skill's schema REFUSED
  *   (`packages/core/src/repositories/session.ts`), which is a different fact.
  * @param error Why the RUNNER closed the session on its own account (t1313):
- *   only the compensating closure of `close-after-failure.ts`'s kind passes one.
- *   Absent, the KEY is omitted and the control plane records `null`.
+ *   the compensating closure of `close-after-failure.ts` passes one, and so
+ *   does an invalid-report closure (t1580), with the parse failure. Absent, the
+ *   KEY is omitted and the control plane records `null`.
  * @param pendingArtifacts The `x-artifact` properties whose file the store
  *   refused and the runner holds in its spool (t1340). Sent as
  *   `pending_artifacts` only when non-empty; the report itself is unchanged.

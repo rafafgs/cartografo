@@ -147,7 +147,7 @@ real crossing of the bets graph.
 }
 ```
 
-Four things the field decides:
+Five things the field decides:
 
 - **Absence has a name, and the name is 3.** Resolved at the moment a session
   closes, never at validation: a graph written before this field is still valid
@@ -165,6 +165,11 @@ Four things the field decides:
   answer is deterministic and stops on the **first** occurrence, on the runner's
   side (`docs/spec/runner-and-controller.md`). The ceiling is for the ordinary
   failure or timeout, which may very well be a hiccup.
+- **A report that is not valid JSON counts** (t1580). A session that completed
+  but printed an unparseable `` ```resultado `` block is closed `failed` with
+  `failure_kind: "invalid_report"`, and the node runs again; the closure counts
+  here exactly like any other failure, and when it is the one that reaches the
+  ceiling, the block reason says the report did not parse.
 
 The one that counts is the control plane, inside the transaction that closes the
 session: the sequence crosses leases and runner processes, and no runner on its

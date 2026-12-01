@@ -1,6 +1,7 @@
 /**
  * The words of the streak cap: what a person reads on a job whose sessions on one
- * node kept ending `failed` or `timed_out` (t265, t1541).
+ * node kept ending `failed` or `timed_out` (t265, t1541) — and, since t1580,
+ * when the last of them printed a report that is not valid JSON.
  *
  * Pure: no database and no clock. The repository counts the run and hands it
  * over; what is here is only how it reads, so the exact text and the durations
@@ -38,6 +39,18 @@ export function formatRunDuration(openedAt: string | null, finishedAt: string | 
   return minutes > 0 ? `${String(minutes)}m ${seconds}` : seconds;
 }
 
+/**
+ * The closing session of a run, when its report was not valid JSON (t1580).
+ *
+ * The runner closes such a session `failed` with `failure_kind:
+ * "invalid_report"` and the parse failure in `error`.
+ */
+export interface InvalidReportClosure {
+  sessionId: number;
+  /** The parser's own message, or `null` when the closure carried none. */
+  error: string | null;
+}
+
 /** One timed-out session as the list names it. */
 function describeTimedOut(session: StreakSession): string {
   const watchdog = session.timeout_reason === null ? '' : ` (${session.timeout_reason})`;
@@ -54,11 +67,22 @@ function describeTimedOut(session: StreakSession): string {
  * them ran and which watchdog ended it, because that is what tells a budget set
  * too low from an agent that hangs.
  *
+ * When the session that reached the cap is an unparseable report, the reason
+ * says that instead of sending the reader to the transcripts: the content was
+ * very likely right and only the syntax was wrong, so the remedy is another run
+ * of the node, not a change to it. Only the CLOSING session decides this; an
+ * earlier invalid report in the run changes nothing.
+ *
  * @param nodeId The node the sessions ran on.
  * @param run The trailing run, oldest first.
+ * @param invalidReport The closing session, when its report was not valid JSON.
  * @returns One line of text.
  */
-export function failureStreakReason(nodeId: string, run: readonly StreakSession[]): string {
+export function failureStreakReason(
+  nodeId: string,
+  run: readonly StreakSession[],
+  invalidReport?: InvalidReportClosure,
+): string {
   const total = String(run.length);
   const timedOut = run.filter((session) => session.status === 'timed_out');
   const failed = run.length - timedOut.length;
@@ -72,14 +96,23 @@ export function failureStreakReason(nodeId: string, run: readonly StreakSession[
           `(${String(timedOut.length)} timed out, ${String(failed)} failed)`;
   }
 
-  const evidence =
-    timedOut.length === 0
-      ? ' and the last ones all ended the same way.'
-      : `. Timed out: ${timedOut.map(describeTimedOut).join('; ')}.`;
-
-  return (
+  const head =
     `Node \`${nodeId}\` ${happened}, which is the cap for this problem class. The job ` +
-    `stopped here instead of going on being leased: every attempt costs a whole session${evidence} ` +
-    'Read the transcripts of those sessions, fix what they point at, and unblock.'
-  );
+    'stopped here instead of going on being leased: every attempt costs a whole session';
+  const timedOutList =
+    timedOut.length === 0 ? '' : ` Timed out: ${timedOut.map(describeTimedOut).join('; ')}.`;
+
+  if (invalidReport !== undefined) {
+    const parseError =
+      invalidReport.error === null ? '' : ` Parse error: ${invalidReport.error}.`;
+    return (
+      `${head}.${timedOutList} The report of the last one, session ` +
+      `${String(invalidReport.sessionId)}, was not valid JSON, so nothing was recorded.` +
+      `${parseError} Running the node again is the remedy: unblock the job.`
+    );
+  }
+
+  const evidence = timedOut.length === 0 ? ' and the last ones all ended the same way.' : `.${timedOutList}`;
+
+  return `${head}${evidence} Read the transcripts of those sessions, fix what they point at, and unblock.`;
 }

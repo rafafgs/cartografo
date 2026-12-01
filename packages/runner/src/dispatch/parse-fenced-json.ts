@@ -17,7 +17,9 @@
  *   found by walking the value with a brace/quote scanner and parsing exactly
  *   what it delimits.
  * - **A malformed block is ignored, never raised.** Bad model output must not
- *   crash a dispatch. Nothing here throws.
+ *   crash a dispatch. Nothing here throws. Ignored by the PARSER, that is: since
+ *   t1580 {@link describeLastObjectBlock} says why the last one did not parse,
+ *   so the dispatch can tell "no report" from "a report with a syntax error".
  * - **The last valid block wins.** A final answer supersedes earlier scratch
  *   output, and only a VALID block supersedes an earlier one — garbage written
  *   after the answer cannot erase the answer.
@@ -114,4 +116,56 @@ export function parseFencedJson<T>(
   }
 
   return found;
+}
+
+/** The longest description {@link describeLastObjectBlock} hands back. */
+const DESCRIPTION_LIMIT = 300;
+
+/**
+ * Why the last object block of one fence does not parse, if it does not (t1580).
+ *
+ * The parser above answers `null` both for "no block" and for "a block that is
+ * not JSON", and those are two different facts: the first is a session that
+ * reported nothing, the second one that reported everything and lost it to a
+ * missing comma. This scanner reads the same fences under the same extent rule
+ * and says which of the two the LAST object block was.
+ *
+ * Only a fence whose first non-whitespace character is `{` is a block here: a
+ * fence named in prose is not a report. A block whose end is found is skipped
+ * whole, so a fence quoted inside it is never read as a later block. Nothing is
+ * repaired and nothing is parsed leniently.
+ *
+ * @param output Everything the session printed, decoded into text.
+ * @param fence The fence's info string.
+ * @returns `the JSON object never closes`, or the parser's own message on one
+ *   line of at most 300 characters, or `null` when the last object block parses
+ *   or there is none. Never throws.
+ */
+export function describeLastObjectBlock(output: string, fence: string): string | null {
+  let verdict: string | null = null;
+  const opening = new RegExp('```' + fence + '[ \\t]*\\r?\\n?', 'g');
+
+  for (let match = opening.exec(output); match !== null; match = opening.exec(output)) {
+    let start = match.index + match[0].length;
+    while (start < output.length && /\s/.test(output[start])) start += 1;
+    if (output[start] !== '{') continue;
+
+    const end = findValueEnd(output, start);
+    if (end === null) {
+      verdict = 'the JSON object never closes';
+      continue;
+    }
+
+    try {
+      JSON.parse(output.slice(start, end));
+      verdict = null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      verdict = message.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_LIMIT);
+    }
+
+    opening.lastIndex = end;
+  }
+
+  return verdict;
 }

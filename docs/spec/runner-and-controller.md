@@ -638,10 +638,13 @@ refusal is deterministic: retrying buys the same answer again.
 **The ordinary failure has a ceiling, and the one that counts is the control
 plane.** A session that died, or ran out of time, carries no signal telling it
 apart from one that would do the same again, so it still throws and is still
-retried — what changed is that the **sequence** now has an end. Two closures ask
-for the count (t1541):
+retried — what changed is that the **sequence** now has an end. Three closures
+ask for the count (t1541, t1580):
 
 - `failed` with no `failure_kind`;
+- `failed` with `failure_kind: "invalid_report"` — a report that is not valid
+  JSON, counted exactly like the one above (§"A report that is not valid JSON
+  runs the node again");
 - `timed_out` with any `failure_kind` but `engine_refusal` — none, or `quota`.
 
 On such a closure, `PATCH /v1/sessions/:id/finish` counts, inside its own
@@ -688,7 +691,13 @@ row (<t> timed out, <f> failed)``, and then lists the timed-out sessions, oldest
 first: ``Timed out: session <id> ran <duration> (<timeout_reason>); …``. The
 duration is `finished_at − opened_at` in whole seconds (`6m 12s`), and the
 parenthesis names the watchdog, `wall_clock` or `silence`, when one was
-reported. The text is built by `domain/failure-streak.ts`.
+reported. When the closure that reaches the cap is an invalid report (t1580),
+the same head (and `Timed out:` list) is followed by ``The report of the last
+one, session <id>, was not valid JSON, so nothing was recorded. Parse error:
+<error>. Running the node again is the remedy: unblock the job.`` — the parse
+sentence only when the closure carried an `error`. Only the closing session
+decides this wording; an earlier invalid report in the run does not. The text is
+built by `domain/failure-streak.ts`.
 
 **A timed-out session leaves no clean worktree behind.** The runner releases the
 tree of a `timed_out` session asking for it to be removed, as it does for a
@@ -900,6 +909,39 @@ What is left open, and is recorded as out of scope: the routing label
 `evidencia`) are still two words for one concept; and
 `announceFinishedExecution` still announces a finished round from
 `current_node_id` against `final_nodes` alone, without looking at the verdict.
+
+### A report that is not valid JSON runs the node again
+
+The refusal above is about a report's **shape**. A report whose **syntax** is
+broken is a different fact: the session printed the whole entry and lost it to a
+missing comma (data-engineering-factory#66, 1 run in 80). Until t1580 the parser
+read that as "no block", `/finish` carried no `output`, the control plane
+refused the empty object, and the job blocked on the first occurrence with a
+reason that sent the operator to the node's contract — which was not at fault.
+
+Now the dispatch reclassifies the session (`packages/runner/src/dispatch/invalid-report.ts`)
+when all of these hold: the engine reported `completed`; the job has a resolved
+node whose `contract.output_schema` is a non-empty object (the prompt asked for
+the block); no usable `` ```resultado `` block was found; the **last** object
+block of that fence does not parse (`describeUnparseableReport`); and the
+session raised no question. That happens before the artifact upload and the
+worktree release.
+
+The session is closed `failed`, with `failure_kind: "invalid_report"` and the
+parse failure in `error`, and no `output`. Nothing is uploaded, no transition,
+block or question is posted, the tree is released with `keep: true`, and the
+dispatch rejects with a `DispatchError` — so the job stays on its node, unblocked,
+and the next tick runs it again. The cap is the ordinary one above: the closure
+counts toward `max_consecutive_failures`, sharing the budget with failures and
+timeouts, and the reason that stops the job says the report was not valid JSON
+and that running the node again is the remedy. The retry gets no feedback about
+the parse error.
+
+Unchanged: valid JSON that fails the schema is still refused on the first
+occurrence; a session with no block at all, a valid block followed by garbage,
+and a block that parses but carries an unusable `resultado` all behave as
+before. A gate with two exits whose block does not parse is now retried instead
+of raising a routing question.
 
 ### ...and what an accepted report earns, in order
 

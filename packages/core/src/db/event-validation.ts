@@ -360,8 +360,11 @@ const RULES: Record<string, TypeRule> = {
       // second value entered because a second kind was measured
       // (`notes/2026-08-18-n3-round.md`, hole 1), never because an engine
       // invented one. No cross-field check against `status` here either, for the
-      // reason `timeout_reason` has never had one.
-      failure_kind: optional('string', { values: ['engine_refusal', 'quota'] }),
+      // reason `timeout_reason` has never had one. The third, `invalid_report`
+      // (t1580), is the RUNNER's word, not the engine's: a session that completed
+      // and printed a report that is not valid JSON, closed `failed` so the node
+      // runs again and the streak cap counts it.
+      failure_kind: optional('string', { values: ['engine_refusal', 'quota', 'invalid_report'] }),
       // ...and how the engine classified its own refusal. Open, like `models`
       // beside it and for the same reason: the category is the ENGINE's word
       // (`reasoning_extraction` is what t198 measured), and a closed enum would

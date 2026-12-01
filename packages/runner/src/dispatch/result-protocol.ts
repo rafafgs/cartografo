@@ -146,9 +146,10 @@ export function resultProtocol(edges: readonly GraphEdge[], canAsk: boolean): st
     ...(routes
       ? whenNothingMatches(canAsk)
       : [
-          'Without that block — or with it malformed — the step ends without saying',
-          'what it produced. Nothing fails at the time, and that is exactly the',
-          'problem: whoever comes next has nothing to read.',
+          'Without that block, the step ends without saying what it produced, and',
+          'whoever comes next has nothing to read. A block that is not valid JSON',
+          'fails the attempt, and the step is run again, up to the cap of this',
+          'problem class.',
         ]),
   ];
 }

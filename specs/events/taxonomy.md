@@ -435,7 +435,19 @@ that threw before the ordinary closure ran. Until then such a session stayed
 streak guard counts it, and it carries no `output`. The text is the runner's
 description of the failure, cut at 2000 characters (8000 is the schema's own
 ceiling). It lives in the event only: no column, and nothing on
-`GET /v1/sessions`. `null` on every other closure.
+`GET /v1/sessions`. `null` on every other closure but the next one.
+
+**A report that is not valid JSON** (`t1580`). `failure_kind` is a closed set:
+`engine_refusal` and `quota` are what an engine adapter reports, and
+`invalid_report` is the runner's own. It marks a session that completed, but
+whose last `` ```resultado `` object block does not parse — the whole report
+printed with one comma missing, measured at 1 run in 80. The runner closes it
+`failed`, with `exit_code`, `usage`, `models` and the transcript as the engine
+reported them, no `output`, and the parse failure in `error`: the parser's own
+message on one line of at most 300 characters, or `the JSON object never
+closes`. The node runs again, and the streak guard counts the closure like a
+`failed` one with no kind; when it is the closure that reaches the cap, the
+block reason says the report was not valid JSON and quotes the parse error.
 
 #### `session.permission_denied` — [schema](schemas/session.permission_denied.schema.json)
 

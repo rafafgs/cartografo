@@ -344,9 +344,9 @@ function removeFile(lockFile: string): void {
  * Takes the lock over a database file, or refuses to start.
  *
  * A lock left behind by a process that no longer exists (on Windows, even if a
- * later process now holds its pid) is taken over with no error and no ceremony: nobody is holding anything, and demanding a manual
- * cleanup after a `kill -9` would trade a real failure mode for a fake one — the
- * cost falls on the one-command start, which is a recorded quality
+ * later process now holds its pid) is taken over with no error and no ceremony:
+ * nobody is holding anything, and demanding a manual cleanup after a `kill -9`
+ * would trade a real failure mode for a fake one — the cost falls on the one-command start, which is a recorded quality
  * non-negotiable (`notes/2026-08-14-extension-and-quality.md`).
  *
  * Judging can take seconds on Windows, so the file is read again before it is
@@ -370,8 +370,8 @@ export function acquireLock(databaseFilePath: string, seams: LockSeams = {}): Lo
 
   // Two rounds, never more: the second only ever runs after an abandoned file
   // was removed or replaced under us, and needing a third would mean somebody is
-  // recreating it as fast as it is deleted — at which point "another control plane owns it" has
-  // stopped being a guess.
+  // recreating it as fast as it is deleted — at which point "another control
+  // plane owns it" has stopped being a guess.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       takeFile(lockFile);

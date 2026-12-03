@@ -1,0 +1,7 @@
+### t1629 (developing, unverified)
+
+- Red run (5ed21d5): 40 of 88 lock tests failed, all as assertion failures on the bare pre-t1629 refusal where a takeover or the new manual-check message was expected. Passing before the implementation, as the TDD exceptions allow: t1629 AT14 (all), AT2/AT5/AT6/AT7 on win32, and AT6 on linux/darwin (S <= T pins the existing bare refusal).
+- Existing tests: only the listed ones changed (t690 AT3, AT4, AT5 refusing block, AT6; t1623 AT4, AT6), plus t1623 AT2, AT5 and AT8 as the ticket asks ('any other refusal test'), each by adding `uptime: BOOT_LONG_AGO` with no assertion changed. t690 AT9's first block was amended on purpose: one `ps` call and the FR8 message. The t209 tests are unchanged; on a real host they now run the real `ps` against this very process (S <= since, so it is still a bare refusal).
+- macOS `ps -o lstart=` pads its output with trailing spaces and pads a one-digit day with a space ('Thu Dec  3 ...'); the parser trims and accepts one or two spaces before the day. TZ=UTC0 is honoured on macOS (checked against `date -u`). AT12 ran green against the real macOS ps; Linux procps is covered only by CI's AT12.
+- The 600-line file-size budget (packages/runner/test/dispatch/file-size-budget.test.ts) covers only packages/runner/src/dispatch/, so lock.ts at 608 lines is not subject to it.
+- The full npm test took about 2 minutes here (load was low), run detached into a log and polled.

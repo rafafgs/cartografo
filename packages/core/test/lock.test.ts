@@ -195,6 +195,13 @@ test('t209 AT — a lock file that names no pid at all is taken over too', async
 
 const GHOST_PID = 424242;
 
+/**
+ * An `uptime` seam that puts the last boot ten years back (t1629): long before
+ * any fixed `since` below, so the boot rule never decides a refusal test, and
+ * none of them depends on the host's own uptime.
+ */
+const BOOT_LONG_AGO = (): number => 10 * 365 * 24 * 3600;
+
 type SpawnSyncFake = NonNullable<LockModule.LockSeams['spawnSync']>;
 type KillFake = NonNullable<LockModule.LockSeams['kill']>;
 
@@ -283,7 +290,7 @@ test('t690 AT3 — win32, kill says alive, tasklist shows the pid → LockHeldEr
   const { fake } = recordingSpawnSync({ status: 0, stdout: OWNER_ROW });
 
   assert.throws(
-    () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+    () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
     assertHeld(LockHeldError, lockFile, 'confirmed by tasklist'),
   );
   assert.equal(ownerOf(lockFile), GHOST_PID, 'the refused attempt does not touch the lock');
@@ -295,7 +302,7 @@ test('t690 AT4 — win32, EPERM from kill, tasklist shows the pid → LockHeldEr
   const { fake } = recordingSpawnSync({ status: 0, stdout: OWNER_ROW });
 
   assert.throws(
-    () => acquireLock(databaseFile, { platform: 'win32', kill: killThrows('EPERM'), spawnSync: fake }),
+    () => acquireLock(databaseFile, { platform: 'win32', kill: killThrows('EPERM'), spawnSync: fake, uptime: BOOT_LONG_AGO }),
     assertHeld(LockHeldError, lockFile, 'confirmed by tasklist'),
   );
   assert.equal(ownerOf(lockFile), GHOST_PID);
@@ -325,7 +332,7 @@ test('t690 AT5 — win32, tasklist rows that only resemble the pid are not a mat
       stdout: `"my, app.exe","${GHOST_PID}","Console","1","10 K"\r\n`,
     });
     assert.throws(
-      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
       assertHeld(LockHeldError, lockFile, 'confirmed by tasklist'),
     );
   }
@@ -343,7 +350,7 @@ for (const [label, reply] of [
     const { fake } = recordingSpawnSync(reply);
 
     assert.throws(
-      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
       assertHeld(LockHeldError, lockFile, 'tasklist unavailable, assumed alive'),
     );
     assert.equal(ownerOf(lockFile), GHOST_PID, 'fails closed: the lock is respected');
@@ -385,20 +392,33 @@ for (const platform of ['linux', 'darwin'] as const) {
 
     {
       const { databaseFile, lockFile } = lockedBy(t, lockPath, GHOST_PID);
+      // t1629 amends this block: off Windows the start time is now asked of
+      // `ps` (never `tasklist.exe`), and `NO_TASKS` is no date, so with a boot
+      // before `since` nothing settles ownership and the refusal says how to check.
       const { fake, calls } = recordingSpawnSync({ status: 0, stdout: NO_TASKS });
       assert.throws(
-        () => acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake }),
+        () =>
+          acquireLock(databaseFile, {
+            platform,
+            kill: killSaysAlive,
+            spawnSync: fake,
+            uptime: BOOT_LONG_AGO,
+          }),
         (error: unknown) => {
           assert.ok(error instanceof LockHeldError);
           assert.equal(
             error.message,
-            `cartografo: another control plane already owns ${lockFile} (pid ${GHOST_PID})`,
+            `cartografo: another control plane already owns ${lockFile} (pid ${GHOST_PID}). ` +
+              'The process start time did not settle who owns the lock. To check, run in a terminal: ' +
+              `ps -p ${GHOST_PID} -o lstart,command (if that process is not cartografo, ` +
+              `delete ${lockFile} and start again).`,
           );
           assert.equal(error.liveness, undefined);
           return true;
         },
       );
-      assert.equal(calls.length, 0);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]?.command, 'ps');
     }
 
     {
@@ -533,7 +553,7 @@ for (const [label, created] of [
     });
 
     assert.throws(
-      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
       refusal(LockHeldError, {
         pid: GHOST_PID,
         liveness: 'confirmed by tasklist',
@@ -590,7 +610,7 @@ for (const [label, reply] of [
     const message = `${provenMessage(lockFile, GHOST_PID)} ${manualCheck(lockFile, GHOST_PID)}`;
     assert.equal(message.split('\n').length, 1, 'one single line');
     assert.throws(
-      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
       refusal(LockHeldError, { pid: GHOST_PID, liveness: 'confirmed by tasklist', message }),
     );
     assert.equal(readFileSync(lockFile, 'utf8'), written, 'the lock is not touched');
@@ -611,7 +631,7 @@ for (const [label, contents] of [
     });
 
     assert.throws(
-      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+      () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
       refusal(LockHeldError, {
         pid: GHOST_PID,
         liveness: 'confirmed by tasklist',
@@ -635,7 +655,7 @@ test('t1623 AT6 — win32, tasklist fails → assumed alive with the manual chec
   });
 
   assert.throws(
-    () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+    () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
     refusal(LockHeldError, {
       pid: GHOST_PID,
       liveness: 'tasklist unavailable, assumed alive',
@@ -686,7 +706,7 @@ test('t1623 AT8 — a lock rewritten while it was being judged is not removed', 
   });
 
   assert.throws(
-    () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake }),
+    () => acquireLock(databaseFile, { platform: 'win32', kill: killSaysAlive, spawnSync: fake, uptime: BOOT_LONG_AGO }),
     refusal(LockHeldError, {
       pid: secondPid,
       liveness: 'confirmed by tasklist',
@@ -731,3 +751,513 @@ test(
     }
   },
 );
+
+// ---------------------------------------------------------------------------
+// t1629 — a lock taken before the last boot is orphaned whatever its pid, and
+// Linux and macOS compare the process start time too (#73). Every test injects
+// `platform`, `kill`, `spawnSync` and `uptime`; none chooses a path from the
+// real `process.platform` except AT12, which exercises the real `ps`.
+// ---------------------------------------------------------------------------
+
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const PLATFORMS = ['win32', 'linux', 'darwin'] as const;
+const POSIX_PLATFORMS = ['linux', 'darwin'] as const;
+type Platform = (typeof PLATFORMS)[number];
+
+/** An `uptime` seam whose boot falls at the wanted instant. */
+function bootAt(bootMs: number): () => number {
+  return () => (Date.now() - bootMs) / 1000;
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** An instant the way `LC_ALL=C TZ=UTC0 ps -o lstart=` prints it: `Thu Dec  3 17:23:02 2026`. */
+function lstart(milliseconds: number): string {
+  const at = new Date(milliseconds);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${WEEKDAYS[at.getUTCDay()]} ${MONTHS[at.getUTCMonth()]} ${String(at.getUTCDate()).padStart(2, ' ')} ` +
+    `${two(at.getUTCHours())}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${at.getUTCFullYear()}`
+  );
+}
+
+/** A start-time query that cannot answer. */
+const UNREADABLE = { status: 1, stdout: '', stderr: 'denied\n' };
+
+/** The pid a fake query is asked about, whatever the command. */
+function queriedPid(command: string, args: readonly string[]): number {
+  if (command === 'ps') return Number(args[args.indexOf('-p') + 1]);
+  return Number(/(?:PID eq |ProcessId=)(\d+)/.exec(args.join(' '))?.[1]);
+}
+
+/**
+ * A `spawnSync` for one platform: `tasklist.exe` and `powershell.exe` on
+ * `win32`, `ps` elsewhere; any other command is a test failure. `tasklist`
+ * lists whichever pid it is asked about unless told otherwise. `start` is the
+ * start time read, `null` for an unreadable one, or a raw reply.
+ */
+function hostSpawnSync(
+  platform: Platform,
+  replies: {
+    start: number | null | Record<string, unknown>;
+    tasklist?: Record<string, unknown>;
+  },
+): { fake: SpawnSyncFake; calls: SpawnCall[]; commands: () => string[] } {
+  const calls: SpawnCall[] = [];
+  const startReply = (asPowershell: boolean): Record<string, unknown> => {
+    const { start } = replies;
+    if (start === null) return UNREADABLE;
+    if (typeof start !== 'number') return start;
+    return asPowershell ? createdAt(start) : { status: 0, stdout: `${lstart(start)}\n` };
+  };
+  const fake = ((command: string, args: readonly string[], options: Record<string, unknown>) => {
+    calls.push({ command, args, options });
+    if (platform === 'win32' && command === 'tasklist.exe') {
+      return replies.tasklist ?? listing(queriedPid(command, args));
+    }
+    if (platform === 'win32' && command === 'powershell.exe') return startReply(true);
+    if (platform !== 'win32' && command === 'ps') return startReply(false);
+    throw new Error(`unexpected command on ${platform}: ${command}`);
+  }) as unknown as SpawnSyncFake;
+  return { fake, calls, commands: () => calls.map((call) => call.command) };
+}
+
+/** The bare refusal of a proven owner off Windows: the text of before t1629. */
+function bareMessage(lockFile: string, pid: number): string {
+  return `cartografo: another control plane already owns ${lockFile} (pid ${pid})`;
+}
+
+/** The refusal off Windows when the start time did not settle ownership (FR8). */
+function posixUndecidedMessage(lockFile: string, pid: number): string {
+  return (
+    `${bareMessage(lockFile, pid)}. The process start time did not settle who owns the lock. ` +
+    `To check, run in a terminal: ps -p ${pid} -o lstart,command ` +
+    `(if that process is not cartografo, delete ${lockFile} and start again).`
+  );
+}
+
+/** What a proven owner's refusal looks like on each platform. */
+function provenOn(platform: Platform, lockFile: string, pid: number) {
+  return platform === 'win32'
+    ? { pid, liveness: 'confirmed by tasklist', message: provenMessage(lockFile, pid) }
+    : { pid, liveness: undefined, message: bareMessage(lockFile, pid) };
+}
+
+/** What a refusal that could not settle ownership looks like on each platform. */
+function undecidedOn(platform: Platform, lockFile: string, pid: number) {
+  return platform === 'win32'
+    ? {
+        pid,
+        liveness: 'confirmed by tasklist',
+        message: `${provenMessage(lockFile, pid)} ${manualCheck(lockFile, pid)}`,
+      }
+    : { pid, liveness: undefined, message: posixUndecidedMessage(lockFile, pid) };
+}
+
+/** Asserts a one-line `LockHeldError` with exactly this pid, liveness and message. */
+function refusedAs(
+  LockHeldError: typeof LockModule.LockHeldError,
+  expected: { pid: number; liveness: string | undefined; message: string },
+): (error: unknown) => boolean {
+  return (error: unknown) => {
+    assert.ok(error instanceof LockHeldError, `refusal has to be a LockHeldError: ${String(error)}`);
+    assert.equal(error.pid, expected.pid);
+    assert.equal(error.liveness, expected.liveness);
+    assert.equal(error.message, expected.message);
+    assert.equal(error.message.split('\n').length, 1, 'one single line');
+    return true;
+  };
+}
+
+for (const platform of PLATFORMS) {
+  test(`t1629 AT1 — ${platform}: boot after since, live pid, start time unreadable → taken over`, async (t) => {
+    const { acquireLock, lockPath } = await loadLock();
+    const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+    const { fake } = hostSpawnSync(platform, { start: null });
+
+    const lock = acquireLock(databaseFile, {
+      platform,
+      kill: killSaysAlive,
+      spawnSync: fake,
+      uptime: bootAt(SINCE_MS + HOUR),
+    });
+    t.after(() => lock.release());
+
+    assert.equal(ownerOf(lockFile), process.pid);
+  });
+
+  test(`t1629 AT2 — ${platform}: boot after since, start time 2 h after since → taken over`, async (t) => {
+    const { acquireLock, lockPath } = await loadLock();
+    const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+    const { fake } = hostSpawnSync(platform, { start: SINCE_MS + 2 * HOUR });
+
+    const lock = acquireLock(databaseFile, {
+      platform,
+      kill: killSaysAlive,
+      spawnSync: fake,
+      uptime: bootAt(SINCE_MS + HOUR),
+    });
+    t.after(() => lock.release());
+
+    assert.equal(ownerOf(lockFile), process.pid);
+  });
+}
+
+for (const platform of POSIX_PLATFORMS) {
+  test(`t1629 AT3 — ${platform}: boot before since, the start time decides`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const uptime = bootAt(SINCE_MS - HOUR);
+
+    {
+      const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+      const { fake, commands } = hostSpawnSync(platform, { start: SINCE_MS + 10 * MINUTE });
+      const lock = acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake, uptime });
+      t.after(() => lock.release());
+      assert.equal(ownerOf(lockFile), process.pid, 'a process started after the lock is not its owner');
+      assert.deepEqual(commands(), ['ps']);
+    }
+
+    for (const [label, started] of [
+      ['an hour before since', SINCE_MS - HOUR],
+      ['exactly at since', SINCE_MS],
+    ] as const) {
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+        pid: GHOST_PID,
+        since: SINCE,
+      });
+      const { fake, commands } = hostSpawnSync(platform, { start: started });
+      assert.throws(
+        () => acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake, uptime }),
+        refusedAs(LockHeldError, provenOn(platform, lockFile, GHOST_PID)),
+        label,
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written, `the lock is not touched (${label})`);
+      assert.deepEqual(commands(), ['ps'], label);
+    }
+  });
+
+  test(`t1629 AT4 — ${platform}: a start time within the tolerance is undecided`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const uptime = bootAt(SINCE_MS - HOUR);
+
+    {
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+        pid: GHOST_PID,
+        since: SINCE,
+      });
+      const { fake } = hostSpawnSync(platform, { start: SINCE_MS + 60 * 1000 });
+      assert.throws(
+        () => acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake, uptime }),
+        refusedAs(LockHeldError, undecidedOn(platform, lockFile, GHOST_PID)),
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written);
+    }
+
+    {
+      const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+      const { fake } = hostSpawnSync(platform, { start: SINCE_MS + 61 * 1000 });
+      const lock = acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake, uptime });
+      t.after(() => lock.release());
+      assert.equal(ownerOf(lockFile), process.pid);
+    }
+  });
+}
+
+for (const platform of PLATFORMS) {
+  test(`t1629 AT4 — ${platform}: the boot rule has a tolerance too`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+
+    {
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+        pid: GHOST_PID,
+        since: SINCE,
+      });
+      const { fake } = hostSpawnSync(platform, { start: null });
+      assert.throws(
+        () =>
+          acquireLock(databaseFile, {
+            platform,
+            kill: killSaysAlive,
+            spawnSync: fake,
+            uptime: bootAt(SINCE_MS + 30 * 1000),
+          }),
+        refusedAs(LockHeldError, undecidedOn(platform, lockFile, GHOST_PID)),
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written);
+    }
+
+    {
+      const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+      const { fake } = hostSpawnSync(platform, { start: null });
+      const lock = acquireLock(databaseFile, {
+        platform,
+        kill: killSaysAlive,
+        spawnSync: fake,
+        uptime: bootAt(SINCE_MS + 120 * 1000),
+      });
+      t.after(() => lock.release());
+      assert.equal(ownerOf(lockFile), process.pid);
+    }
+  });
+
+  test(`t1629 AT5 — ${platform}: start time unreadable, boot before since → refused with the manual check`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+      pid: GHOST_PID,
+      since: SINCE,
+    });
+    const { fake } = hostSpawnSync(platform, { start: null });
+
+    assert.throws(
+      () =>
+        acquireLock(databaseFile, {
+          platform,
+          kill: killSaysAlive,
+          spawnSync: fake,
+          uptime: bootAt(SINCE_MS - HOUR),
+        }),
+      refusedAs(LockHeldError, undecidedOn(platform, lockFile, GHOST_PID)),
+    );
+    assert.equal(readFileSync(lockFile, 'utf8'), written, 'the lock is not touched');
+  });
+
+  test(`t1629 AT6 — ${platform}: boot after since but the process is older than the lock → refused`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+      pid: GHOST_PID,
+      since: SINCE,
+    });
+    const { fake } = hostSpawnSync(platform, { start: SINCE_MS - HOUR });
+
+    assert.throws(
+      () =>
+        acquireLock(databaseFile, {
+          platform,
+          kill: killSaysAlive,
+          spawnSync: fake,
+          uptime: bootAt(SINCE_MS + HOUR),
+        }),
+      refusedAs(LockHeldError, provenOn(platform, lockFile, GHOST_PID)),
+    );
+    assert.equal(readFileSync(lockFile, 'utf8'), written, 'the lock is not touched');
+  });
+
+  test(`t1629 AT7 — ${platform}: an unreadable boot time disables only the boot rule`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const throwing = (): number => {
+      throw new Error('uptime unavailable');
+    };
+
+    for (const [label, uptime] of [
+      ['throws', throwing],
+      ['returns 0', () => 0],
+      ['returns NaN', () => Number.NaN],
+    ] as const) {
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+        pid: GHOST_PID,
+        since: SINCE,
+      });
+      const { fake } = hostSpawnSync(platform, { start: null });
+      assert.throws(
+        () => acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake, uptime }),
+        refusedAs(LockHeldError, undecidedOn(platform, lockFile, GHOST_PID)),
+        label,
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written, label);
+    }
+
+    {
+      const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+      const { fake } = hostSpawnSync(platform, { start: SINCE_MS + 2 * HOUR });
+      const lock = acquireLock(databaseFile, {
+        platform,
+        kill: killSaysAlive,
+        spawnSync: fake,
+        uptime: throwing,
+      });
+      t.after(() => lock.release());
+      assert.equal(ownerOf(lockFile), process.pid, 'the start time still decides');
+    }
+  });
+}
+
+for (const platform of POSIX_PLATFORMS) {
+  for (const [label, reply] of [
+    ['spawn ENOENT', { error: Object.assign(new Error('spawnSync ps ENOENT'), { code: 'ENOENT' }), status: null }],
+    ['ETIMEDOUT', { error: Object.assign(new Error('spawnSync ps ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null }],
+    ['status 1 with a valid date', { status: 1, stdout: `${lstart(SINCE_MS + 2 * HOUR)}\n` }],
+    ['stdout null', { status: 0, stdout: null }],
+    ['empty stdout', { status: 0, stdout: '' }],
+    ['non-date text', { status: 0, stdout: 'ps: illegal option -- o\n' }],
+    ['a date surrounded by other text', { status: 0, stdout: `started ${lstart(SINCE_MS + 2 * HOUR)} UTC\n` }],
+  ] as const) {
+    test(`t1629 AT8 — ${platform}: ps unreadable (${label}), boot before since → manual check`, async (t) => {
+      const { acquireLock, lockPath, LockHeldError } = await loadLock();
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+        pid: GHOST_PID,
+        since: SINCE,
+      });
+      const { fake, commands } = hostSpawnSync(platform, { start: reply });
+
+      assert.throws(
+        () =>
+          acquireLock(databaseFile, {
+            platform,
+            kill: killSaysAlive,
+            spawnSync: fake,
+            uptime: bootAt(SINCE_MS - HOUR),
+          }),
+        refusedAs(LockHeldError, undecidedOn(platform, lockFile, GHOST_PID)),
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written, 'the lock is not touched');
+      assert.deepEqual(commands(), ['ps']);
+    });
+  }
+
+  test(`t1629 AT9 — ${platform}: the ps invocation is exact`, async (t) => {
+    const { acquireLock, lockPath } = await loadLock();
+    const { databaseFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+    const { fake, calls } = hostSpawnSync(platform, { start: SINCE_MS + 2 * HOUR });
+
+    const lock = acquireLock(databaseFile, {
+      platform,
+      kill: killSaysAlive,
+      spawnSync: fake,
+      uptime: bootAt(SINCE_MS - HOUR),
+    });
+    t.after(() => lock.release());
+
+    assert.equal(calls.length, 1);
+    const call = calls[0];
+    assert.equal(call?.command, 'ps');
+    assert.deepEqual(call?.args, ['-o', 'lstart=', '-p', String(GHOST_PID)]);
+    assert.equal(call?.options.encoding, 'utf8');
+    assert.equal(call?.options.timeout, 5000);
+    assert.equal(call?.options.windowsHide, true);
+    assert.ok(!call?.options.shell, 'no shell is ever involved');
+    const env = call?.options.env as Record<string, string | undefined> | undefined;
+    assert.equal(env?.LC_ALL, 'C');
+    assert.equal(env?.TZ, 'UTC0');
+    assert.equal(env?.PATH, process.env.PATH);
+  });
+}
+
+test('t1629 AT10 — win32, tasklist fails and the boot is after since → taken over', async (t) => {
+  const { acquireLock, lockPath } = await loadLock();
+  const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+  const { fake, commands } = hostSpawnSync('win32', {
+    start: SINCE_MS - HOUR,
+    tasklist: { status: 1, stdout: '' },
+  });
+
+  const lock = acquireLock(databaseFile, {
+    platform: 'win32',
+    kill: killSaysAlive,
+    spawnSync: fake,
+    uptime: bootAt(SINCE_MS + HOUR),
+  });
+  t.after(() => lock.release());
+
+  assert.equal(ownerOf(lockFile), process.pid);
+  assert.deepEqual(commands(), ['tasklist.exe']);
+});
+
+for (const platform of PLATFORMS) {
+  test(`t1629 AT11 — ${platform}: a second start after a boot-rule takeover is refused`, async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const { databaseFile, lockFile } = lockHolding(t, lockPath, { pid: GHOST_PID, since: SINCE });
+    const { fake } = hostSpawnSync(platform, { start: null });
+    const seams = {
+      platform,
+      kill: killSaysAlive,
+      spawnSync: fake,
+      uptime: bootAt(SINCE_MS + HOUR),
+    };
+
+    const lock = acquireLock(databaseFile, seams);
+    t.after(() => lock.release());
+    assert.equal(ownerOf(lockFile), process.pid);
+    const taken = readFileSync(lockFile, 'utf8');
+
+    for (let round = 0; round < 2; round += 1) {
+      assert.throws(
+        () => acquireLock(databaseFile, seams),
+        refusedAs(LockHeldError, undecidedOn(platform, lockFile, process.pid)),
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), taken, 'the new lock is not touched');
+    }
+  });
+}
+
+test(
+  't1629 AT12 — on a real POSIX host the process start time decides who owns the lock',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { acquireLock, lockPath, LockHeldError } = await loadLock();
+    const pid = unrelatedProcess(t);
+
+    {
+      const { databaseFile, lockFile } = lockHolding(t, lockPath, {
+        pid,
+        since: new Date(Date.now() - HOUR).toISOString(),
+      });
+      const lock = acquireLock(databaseFile);
+      t.after(() => lock.release());
+      assert.equal(ownerOf(lockFile), process.pid, 'a process started after the lock is not its owner');
+    }
+
+    {
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, {
+        pid,
+        since: new Date(Date.now() + HOUR).toISOString(),
+      });
+      assert.throws(
+        () => acquireLock(databaseFile),
+        refusedAs(LockHeldError, { pid, liveness: undefined, message: bareMessage(lockFile, pid) }),
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written);
+    }
+  },
+);
+
+test('t1629 AT13 — the default boot time comes from the host', async (t) => {
+  const { acquireLock, lockPath } = await loadLock();
+  const { databaseFile, lockFile } = lockHolding(t, lockPath, {
+    pid: GHOST_PID,
+    since: '2000-01-01T00:00:00.000Z',
+  });
+  const { fake } = recordingSpawnSync(UNREADABLE);
+
+  const lock = acquireLock(databaseFile, { platform: 'linux', kill: killSaysAlive, spawnSync: fake });
+  t.after(() => lock.release());
+
+  assert.equal(ownerOf(lockFile), process.pid);
+});
+
+for (const platform of PLATFORMS) {
+  for (const [label, contents] of [
+    ['absent', { pid: GHOST_PID }],
+    ['a number', { pid: GHOST_PID, since: SINCE_MS }],
+    ["'yesterday'", { pid: GHOST_PID, since: 'yesterday' }],
+  ] as const) {
+    test(`t1629 AT14 — ${platform}: since is ${label} → refused as before, the boot rule does not apply`, async (t) => {
+      const { acquireLock, lockPath, LockHeldError } = await loadLock();
+      const { databaseFile, lockFile, written } = lockHolding(t, lockPath, contents);
+      const { fake, commands } = hostSpawnSync(platform, { start: SINCE_MS + 2 * HOUR });
+
+      assert.throws(
+        () => acquireLock(databaseFile, { platform, kill: killSaysAlive, spawnSync: fake, uptime: () => 1 }),
+        refusedAs(
+          LockHeldError,
+          platform === 'win32'
+            ? undecidedOn(platform, lockFile, GHOST_PID)
+            : provenOn(platform, lockFile, GHOST_PID),
+        ),
+      );
+      assert.equal(readFileSync(lockFile, 'utf8'), written, 'the lock is not touched');
+      assert.deepEqual(commands(), platform === 'win32' ? ['tasklist.exe'] : []);
+    });
+  }
+}

@@ -980,6 +980,18 @@ A cycle is legitimate (the `test → develop` rework is one), as long as the
 a path freely at run time: the only decisions in flight are the gates', over
 edges already declared (README principle 2).
 
+**The control plane enforces the edges.** When a job's graph version resolves in
+the job's project and its snapshot lists `edges`, `POST /v1/jobs/:id/transitions`
+accepts only a `to_node_id` that some edge reaches from the job's current node.
+Anything else answers `409` with `error: "transition_not_an_edge"`, and lists the
+targets that were open in `allowed_to_node_ids`. The `condition` is not checked.
+A cancelled job is refused whatever the target, with `409` and
+`error: "job_cancelled"`. A refusal changes nothing and records no event.
+
+The edge check is silent when the job has no graph version or the version does
+not resolve: there are no edges to hold the move against. The cancellation check
+still applies.
+
 ---
 
 ## 4. `initial_node` and `final_nodes`

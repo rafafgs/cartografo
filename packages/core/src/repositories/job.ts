@@ -53,6 +53,7 @@ import {
   missingRequiredFields,
   type ScalarMap,
 } from '../domain/custom-fields.ts';
+import { isObject } from '../util/is-object.ts';
 import { getVersion, getVersionSummary } from './graphs.ts';
 import { enqueueHookDeliveries, type ClockOptions } from './hooks.ts';
 import { listInputRequests } from './input-request.ts';
@@ -1345,6 +1346,32 @@ export class JobCompletedError extends Error {
 }
 
 /**
+ * The job's state refuses the move asked of it (t1715).
+ *
+ * Two codes, one class: the job was cancelled, or no edge of its graph version
+ * goes from where it stands to where it was asked to go. `context` is what the
+ * route publishes beside the code, so a caller can correct itself without
+ * reading the graph.
+ */
+export class TransitionRefusedError extends Error {
+  /** Stable, machine-readable code — it is what the route publishes as `error`. */
+  readonly code: 'transition_not_an_edge' | 'job_cancelled';
+  /** Sibling fields of the refusal, spelled as they go on the wire. */
+  readonly context: Readonly<Record<string, unknown>>;
+
+  constructor(
+    code: TransitionRefusedError['code'],
+    message: string,
+    context: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'TransitionRefusedError';
+    this.code = code;
+    this.context = context;
+  }
+}
+
+/**
  * Reads the optional parent pair of a `POST /v1/jobs` body (t636, FR2).
  *
  * Both or neither: a child with a parent and no node — or a node and no parent —
@@ -1814,6 +1841,62 @@ function requireFieldsOfNode(db: Database, row: JobRow): void {
 }
 
 /**
+ * Refuses a move the job's state does not allow (t1715): a cancelled job does
+ * not move, and any other job moves only along an edge of its graph version.
+ * The edge's `condition` is not consulted.
+ *
+ * The payload is judged first, so a malformed body stays a validation error and
+ * never reads as one of the two refusals. The edge rule is silent where
+ * {@link requireFieldsOfNode} is: no version, a version that does not resolve in
+ * the job's own project, or a snapshot with no list of edges.
+ *
+ * @param db Open handle.
+ * @param row The job's row, as it is in the table.
+ * @param data The `job.transitioned` payload about to be recorded.
+ * @throws {ValidationError} When the payload itself is refused.
+ * @throws {TransitionRefusedError} `job_cancelled` or `transition_not_an_edge`.
+ */
+function requireOpenEdge(db: Database, row: JobRow, data: Record<string, unknown>): void {
+  const to = requireValidData('job.transitioned', data).to_node_id as string;
+
+  if (isCancelled(db, row.id)) {
+    throw new TransitionRefusedError(
+      'job_cancelled',
+      `job ${row.id} was cancelled: a cancelled job does not move`,
+      { job_id: row.id },
+    );
+  }
+
+  if (row.graph_version_id === null) return;
+  const version = getVersion(db, row.graph_version_id, row.project_id);
+  const edges: unknown = version?.snapshot.edges;
+  if (!Array.isArray(edges)) return;
+
+  const exits = edges
+    .filter(isObject)
+    .filter((edge) => edge.from === row.current_node_id)
+    .map((edge) => edge.to);
+  if (exits.includes(to)) return;
+
+  const allowed = [...new Set(exits)];
+  const way =
+    allowed.length === 0
+      ? 'that node has no outgoing edge'
+      : `allowed from there: ${allowed.map((node) => `"${String(node)}"`).join(', ')}`;
+  throw new TransitionRefusedError(
+    'transition_not_an_edge',
+    `job ${row.id} cannot move from node "${row.current_node_id}" to "${to}": ${way}`,
+    {
+      job_id: row.id,
+      current_node_id: row.current_node_id,
+      to_node_id: to,
+      graph_version_id: row.graph_version_id,
+      allowed_to_node_ids: allowed,
+    },
+  );
+}
+
+/**
  * Moves the job across nodes and records `job.transitioned` (FR5).
  *
  * `from_node_id` is `null` on the FIRST transition — the job leaving the entry node
@@ -1826,6 +1909,12 @@ function requireFieldsOfNode(db: Database, row: JobRow): void {
  * mandatory fields can stand (t168). The check runs inside `build`, so a job
  * that does not exist is still a 404 and a refusal writes nothing: no projection
  * row, no event.
+ *
+ * Ahead of it stands {@link requireOpenEdge} (t1715): on a resolvable version
+ * the target has to be the destination of an edge leaving the current node, and
+ * a cancelled job does not move at all. A completed job has no rule of its own:
+ * it takes an exit its final node declares, and has none to take otherwise. With
+ * a version that does not resolve the edge check is silent.
  *
  * It is also where a `node_entered` hook fires (t169): the node the job ARRIVED
  * at is the match key, which is why a hook on `initial_node` structurally never
@@ -1840,8 +1929,10 @@ function requireFieldsOfNode(db: Database, row: JobRow): void {
  *   the enqueue, so a test that freezes the dispatcher's clock stamps the
  *   delivery with the same instant the due-query reads.
  * @returns The updated job, or `null` if it does not exist.
- * @throws {ValidationError} When the node being left demands a field the job
- *   does not carry.
+ * @throws {ValidationError} When the payload is refused, or when the node being
+ *   left demands a field the job does not carry.
+ * @throws {TransitionRefusedError} When the job was cancelled, or no edge of its
+ *   graph version goes from the current node to the target.
  */
 export function transitionJob(
   db: Database,
@@ -1865,12 +1956,14 @@ export function transitionJob(
     input.actor,
     API_ACTOR,
     (row) => {
+      const data = {
+        from_node_id: alreadyWalked ? row.current_node_id : null,
+        to_node_id: input.to_node_id,
+      };
+      requireOpenEdge(db, row, data);
       requireFieldsOfNode(db, row);
       return {
-        data: {
-          from_node_id: alreadyWalked ? row.current_node_id : null,
-          to_node_id: input.to_node_id,
-        },
+        data,
         sql: 'current_node_id = ?',
         values: [input.to_node_id],
       };

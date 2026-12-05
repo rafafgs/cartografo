@@ -65,6 +65,7 @@ import {
   GraphVersionNotReadyError,
   JobCompletedError,
   ParentCancelledError,
+  TransitionRefusedError,
   UnknownDependencyError,
   UnknownParentJobError,
   UnknownProjectError,
@@ -542,7 +543,7 @@ export function registerJobs(app: FastifyInstance, db: Database): void {
   );
 
   /**
-   * The four writes that only change the projection of an existing job.
+   * The writes that only change the projection of an existing job.
    *
    * The amendment (`PATCH`) is the one route in the package that answers `422`
    * to an unusable body instead of `400` (t157, FR2): it edits CONTENT of an
@@ -697,7 +698,26 @@ export function registerJobs(app: FastifyInstance, db: Database): void {
     }
   });
 
-  write('/jobs/:id/transitions', 'post', (id, body) => transitionJob(db, id, body));
+  /**
+   * Moves a job along an edge of its graph version.
+   *
+   * Outside the `write` helper for the same reason as the cancellations above:
+   * `409 transition_not_an_edge` and `409 job_cancelled` (t1715) are refusals
+   * that helper cannot speak. There is no way to force either.
+   */
+  app.post('/jobs/:id/transitions', async (request, reply) => {
+    try {
+      return await withValidation(reply, () => {
+        const body = (request.body ?? {}) as Record<string, unknown>;
+        const moved = transitionJob(db, routeId(request.params), body);
+        return moved === null ? notFound(reply, 'job') : moved;
+      });
+    } catch (error) {
+      if (!(error instanceof TransitionRefusedError)) throw error;
+      return refusal(reply, 409, error.code, error.message, error.context);
+    }
+  });
+
   write('/jobs/:id/blocks', 'post', (id, body) => blockJob(db, id, body));
   write('/jobs/:id/unblocks', 'post', (id, body) => unblockJob(db, id, body));
   write('/jobs/:id', 'patch', (id, body) => amendJob(db, id, body));

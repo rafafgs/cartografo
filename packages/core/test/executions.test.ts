@@ -492,10 +492,15 @@ type ExecutionDetail = ExecutionSummary;
  * Registers the minimal example graph.
  *
  * @param ctx Control plane running.
+ * @param extraEdges Edges appended to the example's own (t1715).
  * @returns Id of the version born with the lineage — the one a job cites.
  */
-async function registerMinimalGraph(ctx: TestContext): Promise<string> {
+async function registerMinimalGraph(
+  ctx: TestContext,
+  extraEdges: Array<Record<string, string>> = [],
+): Promise<string> {
   const document = JSON.parse(readFileSync(MINIMAL_GRAPH, 'utf8')) as Record<string, unknown>;
+  (document.edges as unknown[]).push(...extraEdges);
   // A resolvable capability per node, or the version is `unchecked` and the
   // travellers of these rounds could not be created at all (t283).
   await resolvePins(ctx, document);
@@ -588,7 +593,11 @@ test('t245 AT1 — execution.finished fires exactly once, on the last job to arr
     T102_ARTIFACTS.executionRoutes,
   );
   const ctx = await startControlPlane(t);
-  const version = await registerMinimalGraph(ctx);
+  // Edited on purpose by t1715: a job now moves only along a declared edge, so
+  // the trip back to `redigir` below needs this graph to declare it.
+  const version = await registerMinimalGraph(ctx, [
+    { from: 'revisar', to: 'redigir', condition: 'rework' },
+  ]);
 
   const first = await travellerOf(ctx, 245, version, 'note that walks first');
   const second = await travellerOf(ctx, 245, version, 'note that walks after');

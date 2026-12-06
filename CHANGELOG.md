@@ -13,6 +13,14 @@ release.
 
 ### Added
 
+- Every block says what kind it is. `POST /v1/jobs/:id/blocks` accepts an
+  optional `code` (a closed list of 26; absent is `unclassified`) and an
+  optional `data` object; `job.blocked` records both, and every job read returns
+  them as `block_code` and `block_data` (new migration `0041`). Every block the
+  control plane and the runner raise carries its code and the data that explains
+  it; `specs/events/taxonomy.md` tables them. A job blocked before the upgrade
+  reads a `null` code.
+
 - A session the runner can no longer finish normally is closed anyway: when a
   tick throws after the engine ended (an artifact upload, the decode of the
   session text, the release), the runner closes the session once as `failed`
@@ -80,6 +88,12 @@ release.
   is now refused before a worktree is cut or a process is started, and the job
   is blocked with a reason naming the `argv` element and the placeholder to
   switch to `{{input_file.<path>}}`.
+
+### Changed
+
+- The block reason of a pending question is now English: `awaiting the answer to
+  input request <id>`. A consumer that matched the old Portuguese sentence
+  should read `block_code: input_request_pending` instead.
 
 ### Removed
 

@@ -46,7 +46,7 @@
 import { blockForPreSessionFailure, type JobRef } from './blocks.ts';
 import type { ControlPlaneCall } from './control-plane-client.ts';
 import { DEFAULT_MAX_CONSECUTIVE_PRE_SESSION_FAILURES } from './options.ts';
-import { classifyPreSessionFailure } from './pre-session-failure.ts';
+import { classifyPreSessionBlock } from './pre-session-failure.ts';
 
 /**
  * The part of a work this decision needs: the id to address, the node to name,
@@ -154,7 +154,7 @@ function messageOf(error: unknown): string {
  *    leave a person with nothing to go on.
  *
  * The block is the same `POST /v1/jobs/:id/blocks` every pre-session block
- * already uses (`blocks.ts`), with no new field and no new route: what makes
+ * already uses (`blocks.ts`), with no route of its own: what makes
  * "forever" into "once" is `GET /v1/jobs` filtering `blocked === false`.
  *
  * @param error Whatever failed, unopened.
@@ -172,11 +172,11 @@ export async function handlePreSessionFailure(
   tracker: PreSessionFailureTracker,
   ceiling: number,
 ): Promise<string | null> {
-  const classified = classifyPreSessionFailure(error, job);
+  const classified = classifyPreSessionBlock(error, job);
   if (classified !== null) {
-    await blockForPreSessionFailure(call, job, classified);
+    await blockForPreSessionFailure(call, job, classified.reason, classified.code, classified.data);
     tracker.reset(job.id);
-    return classified;
+    return classified.reason;
   }
 
   const failures = tracker.recordFailure(job.id);
@@ -190,7 +190,10 @@ export async function handlePreSessionFailure(
     'it one lease per interval forever, with the project queue stalled behind it. It may ' +
     'well be transient: look at what the message points at, and unblock if it has passed.';
 
-  await blockForPreSessionFailure(call, job, reason);
+  await blockForPreSessionFailure(call, job, reason, 'pre_session_retries_exhausted', {
+    node_id: job.current_node_id,
+    attempts: failures,
+  });
   tracker.reset(job.id);
   return reason;
 }

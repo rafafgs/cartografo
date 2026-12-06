@@ -120,7 +120,18 @@ export async function escalateRouting(
     'of this node. Which edge does the work follow?';
 
   if (policy === 'never') {
-    await blockWithNobodyToAsk(call, job, `${question} This node has nobody to ask.`);
+    await blockWithNobodyToAsk(
+      call,
+      job,
+      `${question} This node has nobody to ask.`,
+      'routing_at_never_node',
+      {
+        node_id: job.current_node_id,
+        session_id: sessionId,
+        observed_result: observed,
+        edge_conditions: labels,
+      },
+    );
     return;
   }
 

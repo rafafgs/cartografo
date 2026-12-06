@@ -567,6 +567,8 @@ export function createClaudeCodeDispatch(
           job,
           `Node \`${job.current_node_id}\` has nobody to ask, and the session got stuck ` +
             `on: ${request.question}`,
+          'question_at_never_node',
+          { node_id: job.current_node_id, session_id: session.id },
         );
       } else if (request !== null) {
         // That POST is what blocks the work, inside the control plane and in the
@@ -600,7 +602,7 @@ export function createClaudeCodeDispatch(
       } else if (request === null && refusedReport) {
         await blockForOutputSchemaRefusal(call, job, session.id, verdict.outputSchemaError ?? []);
       } else if (request === null && dirtyDespiteCompleted) {
-        await blockForUncommittedWork(call, job, worktree.path);
+        await blockForUncommittedWork(call, job, worktree.path, session.id);
       }
 
       // And here is where a traversal stops needing an operator (FR7-FR10).
@@ -675,7 +677,7 @@ export function createClaudeCodeDispatch(
       // replaced. `controller.ts` needs nothing new: `attempt.blocked` already
       // means "keep going with the next candidate".
       if (outcome.failureKind === 'engine_refusal') {
-        const reason = await blockForEngineRefusal(call, job, outcome.refusalCategory);
+        const reason = await blockForEngineRefusal(call, job, outcome.refusalCategory, session.id);
         return { blocked: true, reason };
       }
 

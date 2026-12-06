@@ -162,8 +162,50 @@ flag, not about movement. Actor: `system` normally, `user` when the block is
 manual.
 
 ```json
-{"reason":"awaiting the answer to input request 900"}
+{"reason":"awaiting the answer to input request 900","consecutive_failures":null,"code":"input_request_pending","data":{"node_id":"review","input_request_id":900,"session_id":41,"kind":"question"}}
 ```
+
+`reason` is a sentence for a person. A program reads `code`, a closed list, and
+`data`, which explains it. Every block written since codes exist carries a
+non-null `code`. A job blocked before that upgrade reads `blocked: true` with a
+`null` code and `null` data, both on the job (`block_code`, `block_data`) and on
+its old events, which carry neither key: treat it as a block from before codes.
+
+`data` is open and may gain keys. Every key listed here is present, `null` where
+the value is unknown, and `node_id` is the node the job stands on. The control
+plane checks the code and that `data` is an object, not the keys inside it.
+
+| `code` | Raised by | Keys of `data` |
+|---|---|---|
+| `unclassified` | the route, when the caller gave no code (CLI, MCP, API caller) | whatever the caller sent, else `data` is `null` |
+| `input_request_pending` | core, a pending question | `node_id`, `input_request_id`, `session_id`, `kind` |
+| `failure_streak` | core, the cap on failed or timed-out sessions | `node_id`, `session_id` (the closing one), `session_status`, `failure_kind` (of the closing session), `consecutive_failures` |
+| `abandoned_attempts` | core, the cap on attempts nobody closed | `node_id`, `session_id` (the last), `consecutive_failures` |
+| `question_at_never_node` | runner, a question at a `never` node | `node_id`, `session_id` |
+| `routing_at_never_node` | runner, routing at a `never` node | `node_id`, `session_id`, `observed_result`, `edge_conditions` (list) |
+| `uncommitted_work` | runner, a completed session that left its tree dirty | `node_id`, `session_id`, `worktree_path` |
+| `engine_refusal` | runner, the engine refused to answer | `node_id`, `session_id`, `failure_kind` (`engine_refusal`), `refusal_category` |
+| `output_schema_refused` | runner, a report the control plane refused, from a dispatch or a subgraph resume | `node_id`, `session_id`, `problems` (list) |
+| `main_line_advance_failed` | runner, the test bench could not be advanced | `node_id`, `session_id`, `merge_commit` |
+| `artifact_refused` | runner, a declared artifact could not be taken out of the worktree | `node_id`, `session_id`, `problems` (list) |
+| `external_output_failed` | runner, a declared output could not be delivered | `node_id`, `session_id`, `output_name`, `server`, `tool` |
+| `artifact_upload_exhausted` | runner, a held upload failed as often as allowed | `node_id`, `session_id`, `names` (list), `attempts` |
+| `skill_input_unresolved` | runner, before a session: a placeholder the input does not carry | `node_id`, `skill_id`, `paths` (list) |
+| `skill_not_registered` | runner, before a session: the pinned skill is not registered | `node_id`, `skill_id` |
+| `skill_pin_mismatch` | runner, before a session: the pin's hash is not the registry's | `node_id`, `skill_id`, `declared_hash`, `registered_hash` |
+| `engine_unknown` | runner, before a session: no route for the engine | `node_id`, `engine`, `known_engines` (list) |
+| `permission_policy_refused` | runner, before a session: the engine cannot apply the permission policy | `node_id` |
+| `capability_unmapped` | runner, before a session: no model mapped for the capability | `node_id`, `engine`, `capability`, `variable` |
+| `command_line_too_long` | runner, before a session: measured, or refused by the spawn | `node_id`, `platform_code`, `measured`, `limit` |
+| `graph_version_missing` | runner, before a session: the graph version answers 404 | `node_id`, `graph_version_id` |
+| `executor_environment_failed` | runner, before a session: the test bench read failed and will fail again | `node_id`, `command` |
+| `external_input_failed` | runner, before a session: a declared external input could not be fetched | `node_id`, `input_name`, `server`, `tool`, `failure` |
+| `pre_session_retries_exhausted` | runner, an unclassified failure before a session, at the ceiling | `node_id`, `attempts` |
+| `subgraph_refused` | runner, a subgraph node that cannot be run | `node_id` |
+| `child_stuck` | runner, the children watcher | `node_id`, `child_job_id`, `child_state` (`blocked` or `cancelled`; `cancelled` wins), `child_code`, `child_position`, `child_count` |
+
+A second block replaces reason, code and data together. Unblocking clears all
+three; cancelling keeps them.
 
 #### `job.unblocked` — [schema](schemas/job.unblocked.schema.json)
 

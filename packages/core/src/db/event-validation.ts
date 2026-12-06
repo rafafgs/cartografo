@@ -30,6 +30,7 @@
 // scalars is" would be a rule that could drift between the log and the check
 // that reads it. `domain/` is pure — no database, no clock — so nothing about
 // this direction costs the owner of the connection anything.
+import { BLOCK_CODES } from '../domain/block-code.ts';
 import { isScalarMap } from '../domain/custom-fields.ts';
 import { isObject } from '../util/is-object.ts';
 
@@ -248,6 +249,13 @@ const RULES: Record<string, TypeRule> = {
       // there would invent a count nobody measured. Floored at 1 because a block
       // over zero failures is not a cap, it is a bug.
       consecutive_failures: optional('integer', { min: 1 }),
+      // What KIND of block it is, and what explains it (t1716), so that a
+      // consumer never reads the sentence to act on one. The code is a closed
+      // list (`domain/block-code.ts`); the data's keys are open, tabled per code
+      // in the taxonomy. Optional so that events already in a log stay valid;
+      // every block written since carries a code.
+      code: optional('string', { values: BLOCK_CODES }),
+      data: optional('open-object'),
     },
   },
   'job.unblocked': {

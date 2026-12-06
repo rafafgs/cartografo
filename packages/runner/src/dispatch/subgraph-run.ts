@@ -46,7 +46,7 @@
  */
 
 import { ControlPlaneClientError } from '../controller/control-plane-client.ts';
-import { RUNNER_ACTOR_REF, blockForOutputSchemaRefusal } from './blocks.ts';
+import { RUNNER_ACTOR_REF, blockForOutputSchemaRefusal, postBlock } from './blocks.ts';
 import { withProject, type ControlPlaneCall } from './control-plane-client.ts';
 import type { Job } from './options.ts';
 import type { DispatchOutcome } from './outcome.ts';
@@ -160,10 +160,7 @@ export async function runSubgraphNode(
     const reason =
       `Subgraph node \`${nodeId}\`: ${detail} No child was opened past this point and no ` +
       'session was recorded for the node. Fix what the reason points at and unblock.';
-    await call(`/v1/jobs/${String(job.id)}/blocks`, 'POST', {
-      reason,
-      actor: { type: 'system', ref: RUNNER_ACTOR_REF },
-    });
+    await postBlock(call, job, { reason, code: 'subgraph_refused', data: { node_id: nodeId } });
     return { blocked: true, reason };
   }
 }

@@ -486,7 +486,7 @@ test("t106 — question, block, answer, unblock and re-dispatch, over real HTTP"
   const question = pending.input_requests[0];
   assert.equal(
     blocked.block_reason,
-    `aguardando resposta da pergunta ${question.id}`,
+    `awaiting the answer to input request ${question.id}`,
     "the reason names the question that unblocks the work",
   );
 

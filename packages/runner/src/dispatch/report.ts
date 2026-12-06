@@ -211,7 +211,7 @@ export async function advance(
   // Before every branch below, the final node included: what triggers it is the
   // SHAPE of the report and not the topology, so a node that reports an
   // integration and happens to end the traversal advances the bench too.
-  const stale = await advanceMainLineForReport(call, job, output, advanceMainLine);
+  const stale = await advanceMainLineForReport(call, job, output, advanceMainLine, sessionId);
   if (stale !== null) return stale;
 
   // Decoded ONCE and read twice from here on: the delivery reads the property

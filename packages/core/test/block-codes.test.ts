@@ -437,6 +437,7 @@ test('AT10 — the abandoned-attempt cap blocks with its code and three keys', a
   await request(ctx, 'POST', '/v1/leases', {
     runner_id: 'runner-a',
     job_id: jobId,
+    project_id: 1,
     runner_cap: 5,
     project_cap: 5,
     ttl_seconds: 60,

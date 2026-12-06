@@ -33,6 +33,7 @@ import {
   type Actor,
   type Event,
 } from '../db/event-validation.ts';
+import type { BlockCode } from '../domain/block-code.ts';
 import type { ProjectedJob } from '../domain/context.ts';
 import {
   failureStreakReason,
@@ -121,6 +122,13 @@ export interface Job {
   current_node_id: string;
   blocked: boolean;
   block_reason: string | null;
+  /**
+   * What kind of block it is (t1716); `null` when the job is not blocked, and on
+   * a block raised before codes existed.
+   */
+  block_code: BlockCode | null;
+  /** What explains the code, keys open; `null` when there is nothing to say. */
+  block_data: Record<string, unknown> | null;
   /** Graph version the job runs under. Loose: `graph_version` belongs to t101 (D15). */
   graph_version_id: string | null;
   /**
@@ -216,6 +224,7 @@ interface JobRow
   extends Omit<
     Job,
     | 'blocked'
+    | 'block_data'
     | 'body'
     | 'acceptance_criteria'
     | 'fields'
@@ -234,6 +243,8 @@ interface JobRow
   criterios_de_aceite: string | null;
   /** JSON in a TEXT column too, for the same reason (t168). */
   fields: string | null;
+  /** ...and so is this one (t1716). */
+  block_data: string | null;
 }
 
 /**
@@ -251,7 +262,7 @@ const COLUMNS = `
   id, project_id, execution_id, title,
   corpo, criterios_de_aceite, fields, tier,
   entry_node_id, current_node_id,
-  blocked, block_reason,
+  blocked, block_reason, block_code, block_data,
   graph_version_id,
   created_at, updated_at
 `;
@@ -752,6 +763,7 @@ function toJob(
     body,
     acceptance_criteria: jsonOrNull<string[]>(criteria),
     blocked: asBoolean(row.blocked),
+    block_data: jsonOrNull<Record<string, unknown>>(row.block_data),
     fields: jsonOrNull<ScalarMap>(row.fields),
     completed: hasArrived(facts),
     ...deriveJobState(facts),
@@ -1997,6 +2009,10 @@ export function transitionJob(
 /** Body of `POST /v1/jobs/:id/blocks`. */
 export interface BlockInput {
   reason?: unknown;
+  /** One of `BLOCK_CODES`; absent or `null` is `unclassified` (t1716). */
+  code?: unknown;
+  /** A JSON object explaining the code, or nothing (t1716). */
+  data?: unknown;
   actor?: unknown;
 }
 
@@ -2026,11 +2042,20 @@ export function blockJob(
     'job.blocked',
     input.actor,
     API_ACTOR,
-    () => ({
-      data: { reason: input.reason },
-      sql: 'blocked = ?, block_reason = ?',
-      values: [asInteger(true), input.reason],
-    }),
+    () => {
+      // A caller that names no code is recorded as having named none, here and
+      // once, so the CLI and every other API client need no change (t1716).
+      const code = input.code ?? 'unclassified';
+      const data = input.data ?? null;
+      return {
+        data: { reason: input.reason, code, data },
+        // The three move together: a second block never keeps the first one's
+        // code or data. Nothing here is written unless the payload above is
+        // accepted by the event's rule.
+        sql: 'blocked = ?, block_reason = ?, block_code = ?, block_data = ?',
+        values: [asInteger(true), input.reason, code, data === null ? null : JSON.stringify(data)],
+      };
+    },
     (row, _data, event) => {
       enqueueHookDeliveries(
         db,
@@ -2093,6 +2118,22 @@ function resolveFailureCeiling(db: Database, row: JobRow): number {
     : DEFAULT_MAX_CONSECUTIVE_FAILURES;
 }
 
+/** The closure that asks the streak cap, as its block describes it (t1716). */
+export interface ClosingSession {
+  sessionId: number;
+  /** `failed` or `timed_out`. */
+  status: string;
+  /** The kind the closure carried, or `null` when it carried none. */
+  failureKind: string | null;
+}
+
+/** What one block says: the sentence, the kind and what explains it (t1716). */
+interface Block {
+  reason: string;
+  code: BlockCode;
+  data: Record<string, unknown>;
+}
+
 /**
  * Stops a job whose sessions keep failing or timing out on the same node (t265,
  * FR9; t1541).
@@ -2132,13 +2173,16 @@ function resolveFailureCeiling(db: Database, row: JobRow): number {
  *   moment it went up.
  * @param invalidReport The closing session, when its report was not valid JSON
  *   (t1580): the reason then says so and quotes the parse failure.
+ * @param closing The session whose closure is asking, for the block's data
+ *   (t1716).
  */
 export function blockOnRepeatedFailure(
   db: Database,
   jobId: number,
   nodeId: string | null,
   occurredAt: string,
-  invalidReport?: InvalidReportClosure,
+  invalidReport: InvalidReportClosure | undefined,
+  closing: ClosingSession,
 ): void {
   if (nodeId === null) return;
 
@@ -2166,7 +2210,23 @@ export function blockOnRepeatedFailure(
   // The text is `domain/failure-streak.ts`'s, which reads the run oldest first.
   const reason = failureStreakReason(nodeId, run.toReversed(), invalidReport);
 
-  raiseStreakBlock(db, row, reason, run.length, occurredAt);
+  raiseStreakBlock(
+    db,
+    row,
+    {
+      reason,
+      code: 'failure_streak',
+      data: {
+        node_id: row.current_node_id,
+        session_id: closing.sessionId,
+        session_status: closing.status,
+        failure_kind: closing.failureKind,
+        consecutive_failures: run.length,
+      },
+    },
+    run.length,
+    occurredAt,
+  );
 }
 
 /**
@@ -2183,7 +2243,7 @@ export function blockOnRepeatedFailure(
  *
  * @param db Open handle, inside the caller's transaction.
  * @param row The job's row, as it was read in that transaction.
- * @param reason What a person reads on the job.
+ * @param block What a person reads on the job, its code and its data.
  * @param count The streak, recorded as `data.consecutive_failures`.
  * @param occurredAt The instant the flag goes up.
  * @param options The injected clock, forwarded to the hook enqueue.
@@ -2191,7 +2251,7 @@ export function blockOnRepeatedFailure(
 function raiseStreakBlock(
   db: Database,
   row: JobRow,
-  reason: string,
+  block: Block,
   count: number,
   occurredAt: string,
   options: ClockOptions = {},
@@ -2199,8 +2259,17 @@ function raiseStreakBlock(
   // Scoped by the row's own project (t414): the id came from a row this
   // transaction already read, and the predicate says so in the statement.
   db.prepare(
-    'UPDATE job SET blocked = ?, block_reason = ?, updated_at = ? WHERE id = ? AND project_id = ?',
-  ).run(asInteger(true), reason, occurredAt, row.id, row.project_id);
+    `UPDATE job SET blocked = ?, block_reason = ?, block_code = ?, block_data = ?, updated_at = ?
+      WHERE id = ? AND project_id = ?`,
+  ).run(
+    asInteger(true),
+    block.reason,
+    block.code,
+    JSON.stringify(block.data),
+    occurredAt,
+    row.id,
+    row.project_id,
+  );
 
   // `API_ACTOR`, like `announceFinishedExecution`: this is the control plane
   // asserting something about the history IT owns, not the runner reporting
@@ -2212,7 +2281,12 @@ function raiseStreakBlock(
     entity: { type: 'job', id: row.id },
     actor: API_ACTOR,
     occurred_at: occurredAt,
-    data: { reason, consecutive_failures: count },
+    data: {
+      reason: block.reason,
+      consecutive_failures: count,
+      code: block.code,
+      data: block.data,
+    },
   });
 
   // The same reaction `blockJob` fires, matched on the node the job is STANDING
@@ -2353,7 +2427,15 @@ export function evaluateAbandonedAttempts(
       raiseStreakBlock(
         db,
         row,
-        abandonedReason(row.current_node_id, run, recent[0]),
+        {
+          reason: abandonedReason(row.current_node_id, run, recent[0]),
+          code: 'abandoned_attempts',
+          data: {
+            node_id: row.current_node_id,
+            session_id: recent[0].id,
+            consecutive_failures: run,
+          },
+        },
         run,
         input.now,
         options,
@@ -2436,7 +2518,7 @@ export interface UnblockInput {
 export function unblockJob(db: Database, id: number, input: UnblockInput): Job | null {
   return mutate(db, id, 'job.unblocked', input.actor, API_ACTOR, () => ({
     data: { reason: input.reason },
-    sql: 'blocked = ?, block_reason = NULL',
+    sql: 'blocked = ?, block_reason = NULL, block_code = NULL, block_data = NULL',
     values: [asInteger(false)],
   }));
 }

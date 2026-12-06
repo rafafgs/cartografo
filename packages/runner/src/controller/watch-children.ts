@@ -42,16 +42,20 @@ export type ChildrenWatcherClient = Pick<ControlPlaneClient, 'listJobs' | 'block
   getGraphVersion(id: string, projectId?: number): Promise<GraphVersion>;
 };
 
+/** Whether the child was cancelled, which outweighs a block it also carries. */
+function isCancelled(child: Job): boolean {
+  return child.cancelled_at !== undefined && child.cancelled_at !== null;
+}
+
 /** Whether a child stopped somewhere a parent cannot wait out on its own. */
 function isStuck(child: Job): boolean {
-  return child.blocked || (child.cancelled_at !== undefined && child.cancelled_at !== null);
+  return child.blocked || isCancelled(child);
 }
 
 /** The sentence a parent is blocked with. */
 function reasonFor(nodeId: string, child: Job, position: number, total: number): string {
   const where = `Subgraph node \`${nodeId}\`: child job ${String(child.id)} (${String(position)} of ${String(total)})`;
-  const cancelled = child.cancelled_at !== undefined && child.cancelled_at !== null;
-  const cause = cancelled
+  const cause = isCancelled(child)
     ? 'was cancelled'
     : `is blocked: ${child.block_reason ?? 'no reason was recorded'}`;
   return (
@@ -108,9 +112,21 @@ export function createChildrenWatcher(
       const types = await nodeTypesOf(parent.graph_version_id);
       if (types.get(parent.current_node_id) !== 'subgraph') continue;
 
+      const child = ofNode[index];
       await client.blockJob(
         parent.id,
-        reasonFor(parent.current_node_id, ofNode[index], index + 1, ofNode.length),
+        reasonFor(parent.current_node_id, child, index + 1, ofNode.length),
+        {
+          code: 'child_stuck',
+          data: {
+            node_id: parent.current_node_id,
+            child_job_id: child.id,
+            child_state: isCancelled(child) ? 'cancelled' : 'blocked',
+            child_code: child.block_code ?? null,
+            child_position: index + 1,
+            child_count: ofNode.length,
+          },
+        },
       );
     }
   };

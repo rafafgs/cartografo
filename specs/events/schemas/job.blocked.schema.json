@@ -39,6 +39,51 @@
           "minimum": 1,
           "description": "How many sessions in a row, on the same job and the same node, raised the flag (t265): the whole run of sessions that ended `failed` or `timed_out` (t1541), or of abandoned attempts left open (t1312). Present ONLY on the block the ceiling fired; absent from every other reason to stop — a failure before the session, an uncommitted job, a node with nobody to ask, an ordinary escalation — because none of them has a run behind it and writing a number there would invent a count nobody measured. Minimum 1: blocking with zero failures is not a ceiling, it is a defect.",
           "examples": [3]
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "unclassified",
+            "input_request_pending",
+            "failure_streak",
+            "abandoned_attempts",
+            "question_at_never_node",
+            "routing_at_never_node",
+            "uncommitted_work",
+            "engine_refusal",
+            "output_schema_refused",
+            "main_line_advance_failed",
+            "artifact_refused",
+            "external_output_failed",
+            "artifact_upload_exhausted",
+            "skill_input_unresolved",
+            "skill_not_registered",
+            "skill_pin_mismatch",
+            "engine_unknown",
+            "permission_policy_refused",
+            "capability_unmapped",
+            "command_line_too_long",
+            "graph_version_missing",
+            "executor_environment_failed",
+            "external_input_failed",
+            "pre_session_retries_exhausted",
+            "subgraph_refused",
+            "child_stuck",
+            null
+          ],
+          "description": "What KIND of block it is (t1716), so that a consumer never reads the sentence to act on one. A closed list; the taxonomy tables who raises each code and the keys of its data. `unclassified` is a caller that named none. Optional, and null or absent only on events written before codes existed.",
+          "examples": ["failure_streak"]
+        },
+        "data": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "What explains the code. The keys depend on it and the set is open: a code may gain keys. Null when the caller sent nothing.",
+          "examples": [{"node_id": "review", "session_id": 31}]
         }
       },
       "additionalProperties": false

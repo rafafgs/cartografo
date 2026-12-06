@@ -1226,7 +1226,10 @@ test('t636 AT22 — migration 0038 adds the relation tables and leaves existing 
     );
   const before = JSON.stringify(snapshot());
 
-  migrate(db, REAL_MIGRATIONS_DIR);
+  // Up to `0038` and no further: what this is about is that one step over
+  // populated tables, and a later migration may add columns to them (t1716).
+  writeMigration(upToPrevious, relations.file, sql);
+  migrate(db, upToPrevious);
   assert.equal(JSON.stringify(snapshot()), before, 'the job, dependency and lease rows are unchanged');
 
   const columns = (table: string): string[] =>

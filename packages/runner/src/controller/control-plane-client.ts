@@ -31,6 +31,7 @@
  * of the EVENT surface, which is the second child of D20.
  */
 
+import type { RunnerBlock } from '../dispatch/block-codes.ts';
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   decodeErrorBody,
@@ -79,6 +80,8 @@ export interface Job {
   parent_node_id?: string | null;
   cancelled_at?: string | null;
   block_reason?: string | null;
+  /** What kind of block it is (t1716); `null` or absent before codes. */
+  block_code?: string | null;
 }
 
 /**
@@ -713,10 +716,17 @@ export class ControlPlaneClient {
    *
    * @param jobId The job to stop.
    * @param reason What a person reads first when they open it.
+   * @param block Its code and the data that explains it (t1716).
    */
-  async blockJob(jobId: number, reason: string): Promise<void> {
+  async blockJob(
+    jobId: number,
+    reason: string,
+    block: Pick<RunnerBlock, 'code' | 'data'>,
+  ): Promise<void> {
     await this.#post(`/v1/jobs/${String(jobId)}/blocks`, {
       reason,
+      code: block.code,
+      data: block.data,
       actor: { type: 'system', ref: 'runner' },
     });
   }

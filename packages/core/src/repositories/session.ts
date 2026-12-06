@@ -1028,7 +1028,11 @@ export async function finishSession(
       const closing = invalidReport
         ? { sessionId: id, error: typeof data.error === 'string' ? data.error : null }
         : undefined;
-      blockOnRepeatedFailure(db, row.job_id, row.node_id, timestamp, closing);
+      blockOnRepeatedFailure(db, row.job_id, row.node_id, timestamp, closing, {
+        sessionId: id,
+        status: data.status as string,
+        failureKind: data.failure_kind as string | null,
+      });
     }
 
     return toSession(readRow(db, id) as SessionRow);

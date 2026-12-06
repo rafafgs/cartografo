@@ -326,6 +326,7 @@ function messageOf(error: unknown): string {
  *   routing decision reads, parsed the same way, so the two cannot disagree
  *   about what the session said.
  * @param advance What moves the bench, when this runner has one.
+ * @param sessionId The session whose report this is, for the block's data.
  * @returns `null` when the work may go on — the bench moved, or there was
  *   nothing to move it for — and the block's own reason when it stopped.
  */
@@ -334,6 +335,7 @@ export async function advanceMainLineForReport(
   job: JobRef,
   output: string,
   advance?: MainLineAdvancer,
+  sessionId?: number,
 ): Promise<string | null> {
   if (advance === undefined) return null;
 
@@ -343,7 +345,13 @@ export async function advanceMainLineForReport(
   try {
     await advance(reported.trim());
   } catch (error) {
-    return await blockForMainLineAdvanceFailure(call, job, messageOf(error));
+    return await blockForMainLineAdvanceFailure(
+      call,
+      job,
+      messageOf(error),
+      sessionId,
+      reported.trim(),
+    );
   }
 
   return null;

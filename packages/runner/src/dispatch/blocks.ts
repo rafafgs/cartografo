@@ -6,9 +6,9 @@
  * `report.ts` until this ficha, which added the fourth and pushed that module
  * past the 600-line budget `test/dispatch/file-size-budget.test.ts` enforces.
  * The cut is where the module was already largest and most cohesive: every one
- * of these is the same `POST /v1/jobs/:id/blocks`, signed the same way, and what
- * differs between them is only WHICH fact stopped the work — which is exactly
- * why they are five functions and not one helper taking a string. No export was
+ * of these is the same `POST /v1/jobs/:id/blocks`, signed the same way
+ * ({@link postBlock}, t1716), and what differs between them is only WHICH fact
+ * stopped the work: its sentence, its code and its data. No export was
  * renamed and no behaviour changed; `report.ts` re-exports all of them, so no
  * caller edits an import (the rule both earlier splits ran under).
  *
@@ -33,7 +33,7 @@
  * subject is outside the machine entirely.
  *
  * `POST /v1/jobs/:id/blocks` is an unconditional, reason-carrying block that has
- * existed since t102, and every write here uses it unchanged. What the dispatch
+ * existed since t102, and every write here uses it. What the dispatch
  * chooses is not a new mechanism, it is which of the existing ones applies.
  *
  * **One owner per flag.** None of these ever fires for a work that is already
@@ -53,6 +53,7 @@
  * are prose a PERSON reads in an inbox, and prose was never wire.
  */
 
+import type { RunnerBlock, RunnerBlockCode } from './block-codes.ts';
 import type { ControlPlaneCall } from './control-plane-client.ts';
 
 /**
@@ -91,6 +92,26 @@ export interface JobRef {
 }
 
 /**
+ * The one write every block of the dispatch goes through (t1716).
+ *
+ * All three fields are required by type, so that a producer with no code or no
+ * data does not compile. `src/mcp` and the rest of this directory post through
+ * here; the controller's client is the only other place that builds the route.
+ */
+export async function postBlock(
+  call: ControlPlaneCall,
+  job: { id: number },
+  { reason, code, data }: RunnerBlock,
+): Promise<void> {
+  await call(`/v1/jobs/${String(job.id)}/blocks`, 'POST', {
+    reason,
+    code,
+    data,
+    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+  });
+}
+
+/**
  * Stops the work with a reason, for a node that has nobody to ask (t167, FR6).
  *
  * The other half of `never`, and the half that is deterministic: the rendered
@@ -118,11 +139,10 @@ export async function blockWithNobodyToAsk(
   call: ControlPlaneCall,
   job: JobRef,
   reason: string,
+  code: RunnerBlockCode,
+  data: Record<string, unknown>,
 ): Promise<void> {
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
-    reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
-  });
+  await postBlock(call, job, { reason, code, data });
 }
 
 /**
@@ -150,15 +170,17 @@ export async function blockForUncommittedWork(
   call: ControlPlaneCall,
   job: JobRef,
   worktreePath: string,
+  sessionId?: number,
 ): Promise<void> {
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason:
       `The session of node \`${job.current_node_id}\` ended as completed, but left ` +
       `uncommitted work in \`${worktreePath}\` — the \`git status\` of the tree ` +
       'was not clean. The tree was RETAINED instead of removed, and the work did ' +
       'not advance: what that session produced exists only in that directory. ' +
       'Commit what is worth keeping, discard the rest and unblock.',
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'uncommitted_work',
+    data: { node_id: job.current_node_id, session_id: sessionId ?? null, worktree_path: worktreePath },
   });
 }
 
@@ -187,11 +209,10 @@ export async function blockForPreSessionFailure(
   call: ControlPlaneCall,
   job: JobRef,
   reason: string,
+  code: RunnerBlockCode,
+  data: Record<string, unknown>,
 ): Promise<void> {
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
-    reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
-  });
+  await postBlock(call, job, { reason, code, data });
 }
 
 /**
@@ -228,6 +249,7 @@ export async function blockForEngineRefusal(
   call: ControlPlaneCall,
   job: JobRef,
   refusalCategory?: string,
+  sessionId?: number,
 ): Promise<string> {
   // Built with concatenation and not with a nested template literal, for the
   // reason `escalateRouting` below already records: the D18 sweep's masking
@@ -244,9 +266,15 @@ export async function blockForEngineRefusal(
     'attempt —, so the work stops here instead of spending more sessions: review ' +
     'the instructions of the node and the skill it pins before unblocking.';
 
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'engine_refusal',
+    data: {
+      node_id: job.current_node_id,
+      session_id: sessionId ?? null,
+      failure_kind: 'engine_refusal',
+      refusal_category: refusalCategory || null,
+    },
   });
 
   return reason;
@@ -313,9 +341,10 @@ export async function blockForOutputSchemaRefusal(
     'does not exist: review the contract of the node and the skill it pins before ' +
     'unblocking.';
 
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'output_schema_refused',
+    data: { node_id: job.current_node_id, session_id: sessionId, problems: [...problems] },
   });
 
   return reason;
@@ -355,6 +384,8 @@ export async function blockForMainLineAdvanceFailure(
   call: ControlPlaneCall,
   job: JobRef,
   detail: string,
+  sessionId?: number,
+  mergeCommit?: string,
 ): Promise<string> {
   const reason =
     `The session of node \`${job.current_node_id}\` reported an integration, but the shared ` +
@@ -365,9 +396,14 @@ export async function blockForMainLineAdvanceFailure(
     'main line, reconcile whatever diverged in it, or fix what the install command needs — ' +
     'and unblock.';
 
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'main_line_advance_failed',
+    data: {
+      node_id: job.current_node_id,
+      session_id: sessionId ?? null,
+      merge_commit: mergeCommit ?? null,
+    },
   });
 
   return reason;
@@ -434,9 +470,10 @@ export async function blockForArtifactRefusal(
     'promises, inside the directory it was given, and name it by a relative path — or ' +
     'the node\'s contract has to stop declaring it. Fix one of the two and unblock.';
 
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'artifact_refused',
+    data: { node_id: job.current_node_id, session_id: sessionId, problems: [...problems] },
   });
 
   return reason;
@@ -482,6 +519,7 @@ export async function blockForExternalOutputFailure(
   job: JobRef,
   entry: { name: string; server: string; tool: string },
   detail: string,
+  sessionId?: number,
 ): Promise<string> {
   const reason =
     `The session of node \`${job.current_node_id}\` was accepted, but the output the node ` +
@@ -492,9 +530,16 @@ export async function blockForExternalOutputFailure(
     'record the delivery as made. Check the external system — the server, the tool, the ' +
     'credential the engine holds for it — or fix what the node declares, and unblock.';
 
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'external_output_failed',
+    data: {
+      node_id: job.current_node_id,
+      session_id: sessionId ?? null,
+      output_name: entry.name,
+      server: entry.server,
+      tool: entry.tool,
+    },
   });
 
   return reason;
@@ -535,9 +580,15 @@ export async function blockForArtifactUploadExhausted(
     `(${upload.spoolDir}) and the node will not run again: fix the store and unblock, ` +
     'and the runner retries the upload alone.';
 
-  await call(`/v1/jobs/${job.id}/blocks`, 'POST', {
+  await postBlock(call, job, {
     reason,
-    actor: { type: 'system', ref: RUNNER_ACTOR_REF },
+    code: 'artifact_upload_exhausted',
+    data: {
+      node_id: job.current_node_id,
+      session_id: upload.sessionId,
+      names: [...upload.names],
+      attempts: upload.attempts,
+    },
   });
 
   return reason;

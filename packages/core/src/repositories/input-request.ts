@@ -291,9 +291,17 @@ export function createInputRequest(
 
     // The reason quotes the input request's id (the taxonomy's own example):
     // whoever reads the job discovers from the reason itself what has to happen
-    // for it to start moving again.
+    // for it to start moving again. A program reads the same fact off the data
+    // (t1716).
     blockJob(db, jobId, {
-      reason: `aguardando resposta da pergunta ${id}`,
+      reason: `awaiting the answer to input request ${id}`,
+      code: 'input_request_pending',
+      data: {
+        node_id: nodeId,
+        input_request_id: id,
+        session_id: data.session_id,
+        kind: data.kind,
+      },
       actor: ESCALATION_ACTOR,
     });
 

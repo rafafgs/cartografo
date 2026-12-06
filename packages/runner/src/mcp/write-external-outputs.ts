@@ -621,6 +621,7 @@ export async function writeExternalOutputs(
         return blockedBy(
           call,
           job,
+          sessionId,
           spec,
           `the accepted report carries no property \`${spec.from}\`, so there is nothing ` +
             'to deliver',
@@ -633,6 +634,7 @@ export async function writeExternalOutputs(
         return blockedBy(
           call,
           job,
+          sessionId,
           spec,
           'the declared arguments name values this report does not carry: ' +
             resolvedArgs.unresolved.join(', '),
@@ -648,6 +650,7 @@ export async function writeExternalOutputs(
         return blockedBy(
           call,
           job,
+          sessionId,
           spec,
           error instanceof Error ? error.message : String(error),
         );
@@ -724,6 +727,7 @@ export async function writeExternalOutputs(
       return blockedBy(
         call,
         job,
+        sessionId,
         spec,
         `${String(maxAttempts)} attempts were made and none of them landed; the last one ` +
           `said: ${last.detail}`,
@@ -740,10 +744,11 @@ export async function writeExternalOutputs(
 async function blockedBy(
   call: ControlPlaneCall,
   job: JobRef,
+  sessionId: number,
   entry: { name: string; server: string; tool: string },
   detail: string,
 ): Promise<ExternalOutputStep> {
-  const reason = await blockForExternalOutputFailure(call, job, entry, detail);
+  const reason = await blockForExternalOutputFailure(call, job, entry, detail, sessionId);
   return { kind: 'blocked', reason };
 }
 

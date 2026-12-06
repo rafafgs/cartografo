@@ -101,6 +101,7 @@ import { CAPABILITY_REFUSAL_PREFIX } from '../engine/capability.ts';
 import { COMMAND_LINE_TOO_LONG_CODES } from '../engine/process-lifecycle.ts';
 import { SessionStartError } from '../engine/types.ts';
 import { ExternalInputResolutionError } from '../mcp/resolve-external-inputs.ts';
+import type { RunnerBlock, RunnerBlockCode } from './block-codes.ts';
 import { CommandLineTooLongError } from './command-line-limit.ts';
 import {
   SkillNotRegisteredError,
@@ -152,18 +153,38 @@ function hasTooLongCode(cause: unknown): boolean {
 }
 
 /**
+ * The reason alone, of {@link classifyPreSessionBlock}.
+ *
+ * @param error Whatever the window threw, unopened.
+ * @param job The work being dispatched.
+ * @returns The block reason, or `null` when the dispatch should keep throwing.
+ */
+export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): string | null {
+  return classifyPreSessionBlock(error, job)?.reason ?? null;
+}
+
+/**
  * Classifies an error thrown anywhere before a session exists — the window
  * between the work being read and the worktree being acquired, and, since t272,
  * the refusal `startSession` raises before it spawns anything.
  *
  * @param error Whatever the window threw, unopened.
  * @param job The work being dispatched.
- * @returns The block reason when the failure will reproduce on every retry;
- *   `null` when it will not, and the dispatch should keep throwing.
+ * @returns The block — reason, code and data (t1716) — when the failure will
+ *   reproduce on every retry; `null` when it will not, and the dispatch should
+ *   keep throwing.
  */
-export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): string | null {
+export function classifyPreSessionBlock(error: unknown, job: PreSessionJob): RunnerBlock | null {
+  const at = (code: RunnerBlockCode, data: Record<string, unknown>, reason: string): RunnerBlock => ({
+    reason,
+    code,
+    data: { node_id: job.current_node_id, ...data },
+  });
+
   if (error instanceof UnresolvedPlaceholderError) {
-    return (
+    return at(
+      'skill_input_unresolved',
+      { skill_id: error.skillId, paths: [...error.paths] },
       `Skill \`${error.skillId}\` of node \`${error.nodeId}\` names input this dispatch ` +
       `does not carry: ${error.paths.join(', ')}. No session was opened — a placeholder ` +
       'that does not resolve never reaches the model as text, and nothing about that ' +
@@ -173,7 +194,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   }
 
   if (error instanceof SkillNotRegisteredError) {
-    return (
+    return at(
+      'skill_not_registered',
+      { skill_id: error.skillId },
       `Node \`${error.nodeId}\` pins skill \`${error.skillId}\`, which is not in the ` +
       'registry. No session was opened: a skill nobody registered does not become ' +
       'generic instruction (D4). Register the manifest and unblock.'
@@ -181,7 +204,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   }
 
   if (error instanceof SkillPinMismatchError) {
-    return (
+    return at(
+      'skill_pin_mismatch',
+      { skill_id: error.skillId, declared_hash: error.declared, registered_hash: error.registered },
       `Node \`${error.nodeId}\` pins skill \`${error.skillId}\` at hash ` +
       `\`${error.declared}\`, but the registry carries \`${error.registered}\`. No ` +
       'session was opened: a pin that stopped matching means the content moved ' +
@@ -192,7 +217,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
 
   if (error instanceof UnknownEngineError) {
     const known = error.known.length === 0 ? 'none' : error.known.join(', ');
-    return (
+    return at(
+      'engine_unknown',
+      { engine: error.engine, known_engines: [...error.known] },
       `Node \`${error.nodeId}\` asks for engine \`${error.engine}\`, which has no route ` +
       `in this runner (registered: ${known}). No session was opened: dispatching on ` +
       'another engine would run the work on a motor nobody chose, and would record that ' +
@@ -206,7 +233,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   // codex resume nothing asks for yet — say nothing about whether a retry
   // would behave differently.
   if (error instanceof SessionStartError && error.message.startsWith(PERMISSION_REFUSAL_PREFIX)) {
-    return (
+    return at(
+      'permission_policy_refused',
+      {},
       `Node \`${job.current_node_id}\` pins a permission policy this engine does not ` +
       `know how to apply, and it refused before opening: ${error.message}. No session ` +
       'was opened: an engine that cannot express the policy either refuses or runs ' +
@@ -224,7 +253,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   if (error instanceof SessionStartError && error.message.startsWith(CAPABILITY_REFUSAL_PREFIX)) {
     const asked = /^capability unmapped: (\S+) (\S+)(?: \(set (\S+)\))?/.exec(error.message);
     const [, engine = 'unknown', level = 'unknown', variable] = asked ?? [];
-    return (
+    return at(
+      'capability_unmapped',
+      { engine: asked?.[1] ?? null, capability: asked?.[2] ?? null, variable: variable ?? null },
       `Node \`${job.current_node_id}\` asks for the \`${level}\` capability, and this ` +
       `runner has no model mapped for it on engine \`${engine}\`: ${error.message}. No ` +
       'session was opened: there is no default model, because a guessed identifier either ' +
@@ -240,7 +271,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   // that tells this from a missing binary or an `EMFILE`. It reads after the
   // prefix branch, which stays as it was.
   if (error instanceof SessionStartError && hasTooLongCode(error.cause)) {
-    return (
+    return at(
+      'command_line_too_long',
+      { platform_code: (error.cause as { code: string }).code, measured: null, limit: null },
       `Node \`${job.current_node_id}\` runs a command line that exceeds the limit of ` +
       `this platform (${(error.cause as { code: string }).code}). No session was opened: ` +
       'the process could not even be started, and the same argv fails on every retry. ' +
@@ -252,7 +285,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   // The status is what decides, and only this one: every other refusal is the
   // control plane having a bad day, and a bad day passes.
   if (error instanceof ControlPlaneClientError && error.status === 404) {
-    return (
+    return at(
+      'graph_version_missing',
+      { graph_version_id: job.graph_version_id || null },
       `The job points at graph version ${versionOf(job)}, and the control plane ` +
       'answered 404: the reference is dangling. No session was opened — without the ' +
       'snapshot there is no node, no contract and no outgoing edge, and the read answers ' +
@@ -272,7 +307,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   if (error instanceof ExecutorEnvironmentError) {
     if (classifyGitFailure(error) === 'transient') return null;
     const how = describeGitFailure(error);
-    return (
+    return at(
+      'executor_environment_failed',
+      { command: error.command },
       `The runner could not read the execution environment of this node: ` +
       `\`${error.command}\` failed (${error.stderr === '' ? 'no output' : error.stderr}` +
       `${how === '' ? '' : `; ${how}`}). ` +
@@ -289,7 +326,9 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
   // or on the server. The reason names all four coordinates because they point
   // at four different places to go and fix it.
   if (error instanceof ExternalInputResolutionError) {
-    return (
+    return at(
+      'external_input_failed',
+      { input_name: error.inputName, server: error.server, tool: error.tool, failure: error.reason },
       `Node \`${error.nodeId}\` declares external input \`${error.inputName}\`, which the ` +
       `runner could not fetch from MCP server \`${error.server}\` (tool \`${error.tool}\`): ` +
       `${error.reason}${error.detail === '' ? '' : ` — ${error.detail}`}. No session was ` +
@@ -312,7 +351,10 @@ export function classifyPreSessionFailure(error: unknown, job: PreSessionJob): s
         : `Switch ${error.placeholders.map((name) => `\`{{input.${name}}}\``).join(', ')} to ` +
           `${error.placeholders.map((name) => `\`{{input_file.${name}}}\``).join(', ')} in that ` +
           'element, and have the command read the file whose path it receives.';
-    return (
+    return at(
+      'command_line_too_long',
+      // Measured before any spawn, so there is no platform error code to give.
+      { platform_code: null, measured: error.measured, limit: error.limit },
       `Node \`${error.nodeId}\` pins skill \`${error.skillId}\`, whose command line measures ` +
       `${String(error.measured)} ${error.unit} on ${error.platform}, over the limit of ` +
       `${String(error.limit)} (${where}, the longest). ${fix} No session was opened and nothing ` +

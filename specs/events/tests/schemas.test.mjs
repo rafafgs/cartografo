@@ -41,8 +41,11 @@ export const TABLE = {
     // behind it — the other four (failure before the session, work left
     // uncommitted, a node with nobody to ask, an ordinary escalation) count
     // nothing, and writing a number there would be inventing a measurement.
+    // `code` and `data` came in with t1716: what kind of block it is, from a
+    // closed list, and what explains it. Optional, so that every event already
+    // in a log stays valid.
     required: ['reason'],
-    optional: ['consecutive_failures'],
+    optional: ['consecutive_failures', 'code', 'data'],
   },
   'job.unblocked': {
     entity: 'job',
@@ -358,6 +361,22 @@ test('t175 — job.created.data.tier closes the set at trivial, standard and nul
     ['standard', 'trivial', null].sort((a, b) => String(a).localeCompare(String(b))),
     'the enum closes the set: any other string is refused',
   );
+});
+
+test('t1716 — job.blocked.data.code is a closed enum with null, and the taxonomy names each', () => {
+  const { code, data } = readSchema('job.blocked.schema.json').properties.data.properties;
+
+  assert.ok(code, 'job.blocked does not declare data.code');
+  assert.deepEqual([...code.type].sort(), ['null', 'string']);
+  assert.ok(code.enum.includes(null), 'null is a valid answer: a block from before codes');
+  const codes = code.enum.filter((value) => value !== null);
+  assert.equal(codes.length, 26);
+  assert.equal(new Set(codes).size, 26);
+  assert.deepEqual([...data.type].sort(), ['null', 'object']);
+
+  const doc = readFileSync(fileURLToPath(new URL('../taxonomy.md', import.meta.url)), 'utf8');
+  const missing = codes.filter((value) => !doc.includes(`\`${value}\``));
+  assert.deepEqual(missing, [], `codes with no entry in taxonomy.md: ${missing.join(', ')}`);
 });
 
 test('no schema describes an update or a delete of an event (append-only)', () => {

@@ -469,6 +469,9 @@ test('AT3 — block and unblock move the flag and record both events', async (t)
   assert.deepEqual(flags[0].data, {
     reason: 'waiting for the human to answer',
     consecutive_failures: null,
+    // A caller that gave no code reads `unclassified` (t1716).
+    code: 'unclassified',
+    data: null,
   });
   // t339: `reason` is optional on `job.unblocked`, and an unblock that states
   // none records the explicit `null` `validateData` normalizes it to — the same

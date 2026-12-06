@@ -138,13 +138,18 @@ test('AT2 — `blockWithNobodyToAsk` posts the reason it was given, as the syste
   const { blockWithNobodyToAsk } = await loadReport();
   const { sent, call } = recorder();
 
-  await blockWithNobodyToAsk(call, JOB, 'This node has nobody to ask.');
+  await blockWithNobodyToAsk(call, JOB, 'This node has nobody to ask.', 'question_at_never_node', {
+    node_id: JOB.current_node_id,
+    session_id: 31,
+  });
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].route, '/v1/jobs/7/blocks');
   assert.equal(sent[0].method, 'POST');
   assert.deepEqual(sent[0].body, {
     reason: 'This node has nobody to ask.',
+    code: 'question_at_never_node',
+    data: { node_id: JOB.current_node_id, session_id: 31 },
     actor: { type: 'system', ref: 'runner' },
   });
 });

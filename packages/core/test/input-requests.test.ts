@@ -118,7 +118,7 @@ test('AT11 — POST /v1/input-requests creates a pending one AND blocks the owni
   assert.equal(after.body.blocked, true, 'creating the input request stops the job');
   assert.equal(
     after.body.block_reason,
-    `aguardando resposta da pergunta ${inputRequest.id}`,
+    `awaiting the answer to input request ${inputRequest.id}`,
     'the reason quotes the input request id: whoever reads the job knows what unblocks it',
   );
 
@@ -156,11 +156,19 @@ test('AT11 — POST /v1/input-requests creates a pending one AND blocks the owni
   );
   const block = jobEvents[1];
   assert.deepEqual(block.data, {
-    reason: `aguardando resposta da pergunta ${inputRequest.id}`,
+    reason: `awaiting the answer to input request ${inputRequest.id}`,
     // Every optional field of the type appears normalized (t265): a block that
     // waits on a person has no streak of failed sessions behind it, and `null`
     // is how the log says so.
     consecutive_failures: null,
+    // What kind of block it is, and what explains it (t1716).
+    code: 'input_request_pending',
+    data: {
+      node_id: 'entrada',
+      input_request_id: inputRequest.id,
+      session_id: null,
+      kind: 'question',
+    },
   });
   assert.equal(
     block.actor.type,
@@ -911,7 +919,7 @@ test('t149 AT3 — a stale answer never unblocks a job that is waiting on anothe
   const second = await askQuestion(ctx, job.id, 'Which engine adapter goes in dispatch?');
   const blockedAgain = await request<Job>(ctx, 'GET', `/v1/jobs/${job.id}`);
   assert.equal(blockedAgain.body.blocked, true);
-  assert.equal(blockedAgain.body.block_reason, `aguardando resposta da pergunta ${second.id}`);
+  assert.equal(blockedAgain.body.block_reason, `awaiting the answer to input request ${second.id}`);
 
   const retry = await request<{ error: string }>(
     ctx,
@@ -930,7 +938,7 @@ test('t149 AT3 — a stale answer never unblocks a job that is waiting on anothe
   );
   assert.equal(
     after.body.block_reason,
-    `aguardando resposta da pergunta ${second.id}`,
+    `awaiting the answer to input request ${second.id}`,
     'the job is still waiting on the question nobody answered',
   );
 

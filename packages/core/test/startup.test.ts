@@ -265,10 +265,12 @@ test(
       // recording the capability a session was asked for.
       // ...and t1534 with `0040_runner_serves.sql` — one nullable column for
       // what a runner declares it serves.
+      // ...and t1716 with `0041_job_block_code.sql` — the two nullable columns
+      // for what kind of block a job carries and what explains it.
       assert.equal(
         first.readiness.migrationsApplied,
-        40,
-        'a brand-new database applies the forty migrations the package ships',
+        41,
+        'a brand-new database applies the forty-one migrations the package ships',
       );
       assert.equal(typeof first.readiness.url, 'string');
       assert.equal(

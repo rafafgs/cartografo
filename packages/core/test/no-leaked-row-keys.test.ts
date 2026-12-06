@@ -101,6 +101,9 @@ const JOB_KEYS = Object.freeze([
   'current_node_id',
   'blocked',
   'block_reason',
+  // What kind of block it is and what explains it (t1716).
+  'block_code',
+  'block_data',
   'graph_version_id',
   'completed',
   // Derived at read time and stored nowhere, like `completed` above it (t415):

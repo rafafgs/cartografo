@@ -205,13 +205,15 @@ test('the round trip: status, the map, a job created and read back through the A
     reason: 'waiting on the operator',
   });
   assert.equal(blocked.isError, false, blocked.text);
-  const whileBlocked = await api<{ blocked: boolean; block_reason: string }>(
+  const whileBlocked = await api<{ blocked: boolean; block_reason: string; block_code: string }>(
     cp,
     'GET',
     `/v1/jobs/${job.id}`,
   );
   assert.equal(whileBlocked.body.blocked, true);
   assert.equal(whileBlocked.body.block_reason, 'waiting on the operator');
+  // This server sends no code, and the route says so (t1716).
+  assert.equal(whileBlocked.body.block_code, 'unclassified');
 
   const released = await mcp.call('cartografo_unblock_job', { job_id: job.id });
   assert.equal(released.isError, false, released.text);

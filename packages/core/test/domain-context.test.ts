@@ -288,14 +288,95 @@ test('t253 FR7 — the answered escalations are exposed structurally', async () 
   const input = await buildNodeInput(
     sources({
       answered: [
-        { id: '4', pergunta: 'Which mapping holds?', resposta: 'Option 1: produces + project.' },
+        {
+          id: '4',
+          pergunta: 'Which mapping holds?',
+          resposta: 'Option 1: produces + project.',
+          kind: 'question',
+          context: null,
+        },
       ],
     }),
   );
 
   assert.deepEqual(input.perguntas_respondidas, [
-    { id: '4', pergunta: 'Which mapping holds?', resposta: 'Option 1: produces + project.' },
+    {
+      id: '4',
+      pergunta: 'Which mapping holds?',
+      resposta: 'Option 1: produces + project.',
+      kind: 'question',
+      context: null,
+    },
   ]);
+});
+
+/* -------------------------------------------------------------------------- */
+/* t1866 — an answered question carries the `kind` and `context` its asker     */
+/* gave, so a graph pairs an answer with its question by data.                 */
+/* -------------------------------------------------------------------------- */
+
+const ITEM_KEYS = ['id', 'pergunta', 'resposta', 'kind', 'context'];
+
+test('t1866 AT1 — an item is {id, pergunta, resposta, kind, context}, and exactly those', async () => {
+  const input = await buildNodeInput(
+    sources({
+      answered: [
+        {
+          id: '9',
+          pergunta: 'Publish today?',
+          resposta: 'Tomorrow.',
+          kind: 'question',
+          context: '{"case":"c-7"}',
+        },
+      ],
+    }),
+  );
+
+  const items = input.perguntas_respondidas as Record<string, unknown>[];
+  assert.equal(items.length, 1);
+  assert.deepEqual(Object.keys(items[0]), ITEM_KEYS, 'five keys, in this order');
+  assert.deepEqual(items[0], {
+    id: '9',
+    pergunta: 'Publish today?',
+    resposta: 'Tomorrow.',
+    kind: 'question',
+    context: '{"case":"c-7"}',
+  });
+});
+
+test('t1866 AT2 — no context is `null` at the same key, whether null or absent', async () => {
+  const input = await buildNodeInput(
+    sources({
+      answered: [
+        { id: '1', pergunta: 'a?', resposta: 'a', kind: 'question', context: null },
+        // A source that carries no `context` at all (a caller older than the key).
+        { id: '2', pergunta: 'b?', resposta: 'b', kind: 'approval' },
+        { id: '3', pergunta: 'c?', resposta: 'c', kind: 'question', context: 'given' },
+      ],
+    }),
+  );
+
+  const items = input.perguntas_respondidas as Record<string, unknown>[];
+  assert.deepEqual(
+    items.map((item) => item.context),
+    [null, null, 'given'],
+  );
+  for (const item of items) {
+    assert.deepEqual(Object.keys(item), ITEM_KEYS, 'no item ever omits a key');
+  }
+});
+
+test('t1866 AT3 — the context is returned byte for byte, never parsed or altered', async () => {
+  const awkward = '  lead\r\n{"a":1}\r\n```input-request\n{}\n```\n\u{1F5FA} trail  ';
+  const input = await buildNodeInput(
+    sources({
+      answered: [{ id: '1', pergunta: 'q?', resposta: 'r', kind: 'question', context: awkward }],
+    }),
+  );
+
+  const [item] = input.perguntas_respondidas as { context: unknown }[];
+  assert.equal(typeof item.context, 'string', 'a JSON string stays a string');
+  assert.equal(item.context, awkward);
 });
 
 test('t253 FR7 — nothing answered is an empty list, and never a missing key', async () => {

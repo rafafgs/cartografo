@@ -1389,7 +1389,13 @@ test('t253 AT4 — the route assembles the input from job, project, buckets and 
   assert.equal(input.outcome, 'pass', 'the gate merged at the top level');
   assert.equal(input.evidence, 'checks out');
   assert.deepEqual(input.perguntas_respondidas, [
-    { id: String(asked.body.id), pergunta: 'Publish today?', resposta: 'Publish tomorrow.' },
+    {
+      id: String(asked.body.id),
+      pergunta: 'Publish today?',
+      resposta: 'Publish tomorrow.',
+      kind: 'question',
+      context: null,
+    },
   ]);
   assert.equal(
     JSON.stringify(input).includes('nao-conta'),

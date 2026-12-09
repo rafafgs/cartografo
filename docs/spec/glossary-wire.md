@@ -814,6 +814,18 @@ separates `evento.tipo` from `pergunta.tipo` in §4.2.
 
 ---
 
+## Frozen item keys of `perguntas_respondidas`
+
+The key `perguntas_respondidas` and the three words inside each of its items —
+`id`, `pergunta`, `resposta` — are the registered manifests' vocabulary and stay
+as they are. Beside them an item carries two English keys, added in t1866:
+`kind` (the request's own kind) and `context` (the asker's string, returned
+unchanged and `null` when none was given). Item schemas stay open
+(`additionalProperties` not `false`), so a manifest written before the two keys
+keeps validating.
+
+---
+
 ## What this glossary does not decide
 
 - **How to migrate.** Recreating a development database is D20's decision; the

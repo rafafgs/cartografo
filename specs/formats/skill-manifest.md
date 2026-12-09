@@ -527,6 +527,16 @@ top level when it names none), and the escalations already answered at
 [`docs/spec/graph.md`](../../docs/spec/graph.md) and are additive: a graph
 written before them holds and dispatches unchanged.
 
+**An item of `perguntas_respondidas` has five keys (`t1866`).** `id`,
+`pergunta` and `resposta`, as before, and beside them `kind` (`question` or
+`approval`) and `context` — what the asker gave to identify the question,
+returned unchanged as a string, `null` when none was given. A manifest's item
+schema should stay open (`additionalProperties` not `false`) so it keeps
+accepting them; `tests/answered-item-manifests.test.mjs` holds every bundle in
+this repository to that. The `context` is visible to later nodes of the same job
+and, where a manifest interpolates `{{input.perguntas_respondidas}}`, is in the
+prompt.
+
 **The other half of that ficha was connected (`t259`).** The dispatch still
 exposes the seam (`resolveInput`, in
 [`dispatch.ts`](../../packages/runner/src/dispatch/dispatch.ts)), and its

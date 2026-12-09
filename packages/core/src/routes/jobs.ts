@@ -188,13 +188,17 @@ function nodeInputOf(
         finished_at: session.finished_at,
         session_id: session.id,
       })),
-    // The two keys of the literal are `AnsweredRequest`'s own, and they are the
-    // skill manifest's frozen vocabulary (`domain/context.ts`) — a different
-    // spelling that merely LOOKS like the two fields t286 renamed on the right.
+    // `pergunta` and `resposta` are the skill manifest's frozen vocabulary
+    // (`domain/context.ts`) — a different spelling that merely LOOKS like the
+    // two fields t286 renamed on the right. `kind` and `context` are the row's
+    // own, handed over as stored (t1866): the asker's `context` is never parsed
+    // or cut here, so a graph can pair an answer with its question by data.
     answered: listInputRequests(db, { status: 'answered', job_id: id }).map((request) => ({
       id: String(request.id),
       pergunta: request.question,
       resposta: request.answer ?? '',
+      kind: request.kind,
+      context: request.context,
     })),
     traversal: jobTraversal(db, id, projectId) ?? {
       nodes_visited: [],

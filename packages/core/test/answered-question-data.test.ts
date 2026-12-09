@@ -208,8 +208,12 @@ test('t1866 AT8 — two questions with identical text are told apart by context 
     items.map((item) => item.context),
     ['{"case":"a"}', '{"case":"b"}'],
   );
-  const { id: _a, resposta: _b, context: _c, ...restOfFirst } = items[0];
-  const { id: _d, resposta: _e, context: _f, ...restOfSecond } = items[1];
+  const without = (item: Item): Omit<Item, 'id' | 'resposta' | 'context'> => ({
+    pergunta: item.pergunta,
+    kind: item.kind,
+  });
+  const restOfFirst = without(items[0]);
+  const restOfSecond = without(items[1]);
   assert.deepEqual(restOfFirst, restOfSecond, 'nothing else differs');
 });
 

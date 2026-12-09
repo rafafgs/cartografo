@@ -13,6 +13,15 @@ release.
 
 ### Added
 
+- An answered question comes back to the graph with what its asker gave to
+  identify it. Each item of `input.perguntas_respondidas` (from
+  `GET /v1/jobs/:id/context`) now has five keys: `id`, `pergunta`, `resposta`
+  and, new, `kind` and `context` — the request's own, the `context` returned as
+  the stored string, unchanged, and `null` when none was given. Additive: no
+  migration, no manifest or graph version changes, and the always-available
+  input paths do not move. The `context` is visible to later nodes of the same
+  job and in the prompt of any manifest that interpolates the list.
+
 - Every block says what kind it is. `POST /v1/jobs/:id/blocks` accepts an
   optional `code` (a closed list of 26; absent is `unclassified`) and an
   optional `data` object; `job.blocked` records both, and every job read returns

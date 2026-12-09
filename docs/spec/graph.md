@@ -134,6 +134,23 @@ vocabulary, and new format vocabulary is born in English (D18). What is in
 Portuguese over there is inherited from the manifests that came before the rule,
 not a precedent.
 
+**What an item of `perguntas_respondidas` holds (`t1866`).** Five keys, in this
+order: `id` (a string), `pergunta`, `resposta` — the frozen three — and, beside
+them, `kind` (`question` or `approval`, the request's own) and `context`. The
+`context` is what the asker gave to identify the question, **returned
+unchanged**: the stored string byte for byte, never parsed, trimmed or
+interpreted by the engine. It is `null` when none was given — every request
+older than this ticket, or an asker that sent none; that is a readable value,
+not an absence, and no item ever omits the key. So a graph pairs an answer with
+its question by data (`kind`, `context`) and never by the question's text. Two
+answered questions with the same `pergunta` and different `context` are two
+items, in request-id order. The item is visible to every later node of the
+**same job** — the same data `GET /v1/input-requests?job_id=` already returns to
+any client of the project — and so it is in the prompt of any manifest that
+interpolates `{{input.perguntas_respondidas}}`. Nothing is truncated: the bound
+is the 1 MiB request-body limit on the ask, and the size of the list is the sum
+of the answered contexts.
+
 ### `max_consecutive_failures`: how many times in a row a node may fail
 
 There was once no ceiling: a job whose sessions kept failing went back to
@@ -1171,7 +1188,7 @@ skill's schema is checked.
 
 | Source | Paths | Who supplies it |
 |---|---|---|
-| Control-plane projection | `job`, `job.id`, `job.title`, `job.body`, `traversal`, `traversal.nodes_visited`, `traversal.entered_at`, `traversal.sessions_by_node`, `perguntas_respondidas`, `project`, plus `project.<key>` for each key the document's own `project` declares, plus each `custom_fields[].name` as a top-level scalar | `domain/context.ts`'s `buildNodeInput` (`ALWAYS_AVAILABLE_INPUT_PATHS`) |
+| Control-plane projection | `job`, `job.id`, `job.title`, `job.body`, `traversal`, `traversal.nodes_visited`, `traversal.entered_at`, `traversal.sessions_by_node`, `perguntas_respondidas` (each item: `id`, `pergunta`, `resposta`, `kind`, `context`), `project`, plus `project.<key>` for each key the document's own `project` declares, plus each `custom_fields[].name` as a top-level scalar | `domain/context.ts`'s `buildNodeInput` (`ALWAYS_AVAILABLE_INPUT_PATHS`) |
 | Executor environment | `banco_de_testes`, `banco_de_testes.caminho`, `banco_de_testes.comandos_de_dados`, `referencia`, `referencia.commit`, `referencia.modo`, `referencia.lido_em` | the runner, at every dispatch (`EXECUTOR_PROVIDED_INPUT_PATHS`) |
 | Ancestors' output | `<balde>.<name>` for every `name` in the ancestor's skill `output.required`, where `<balde>` is its `produces` (top level when it declares none) | whichever node ran before |
 

@@ -1241,6 +1241,12 @@ function hasContract(node: PlainObject): boolean {
  *
  * `test/domain-graph-contracts.test.ts` holds the top-level names of this list
  * against `buildNodeInput`'s own output, so the two cannot drift in silence.
+ *
+ * An item of `perguntas_respondidas` grew by `kind` and `context` (t1866) and
+ * this list did not move: the promise (the key is always there, a list, empty
+ * when nothing was answered) is the same, and a path INSIDE a list item is not
+ * expressible here. The five keys of an item are pinned by
+ * `test/answered-question-data.test.ts` instead.
  */
 export const ALWAYS_AVAILABLE_INPUT_PATHS = Object.freeze([
   'job',

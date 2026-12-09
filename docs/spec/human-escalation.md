@@ -178,6 +178,32 @@ timeline structurally does not see it
 reads that timeline expecting to see answers will be surprised — which is why it
 is written down here.
 
+### An answered question comes back to the graph with its `kind` and `context` (`t1866`)
+
+The block above is the prompt's view of an answered question. The graph's view is
+`input.perguntas_respondidas`, from `GET /v1/jobs/:id/context`: every item carries
+the request's `kind` and the `context` its asker gave, beside `id`, `pergunta`
+and `resposta`. A graph therefore pairs an answer with its question by data and
+never by the text of the question.
+
+- **The `context` is the asker's string, returned unchanged.** Never parsed,
+  trimmed or interpreted by the engine; an asker that sent JSON parses it itself.
+  It is `null` when none was given.
+- **Every way of asking and of answering reaches it.** The four writers of
+  `POST /v1/input-requests` (the agent's fenced block, a two-exit gate with no
+  decision, a delivery that must not be retried, a skill import's approval) and
+  any other API client, and both ways of answering (`PATCH .../answer` and
+  `PATCH .../auto-resolution`), all end in the one projection.
+  `test/answered-question-ways.test.ts` holds both lists closed.
+- **Who can read it.** Every later node of the same job — and so the prompt of
+  any manifest that interpolates the list. The project's own API already returns
+  the same `context` to any client of the project; what asking must not do is put
+  there what a later node of that job may not see.
+- **How large it can be.** Nothing is truncated and no limit was added. The only
+  bound is the 1 MiB request-body limit on `POST /v1/input-requests`, and there
+  is none on how many answered questions a job holds, so the input costs at most
+  the sum of the answered contexts.
+
 ---
 
 ## 6. Asking is a successful dispatch

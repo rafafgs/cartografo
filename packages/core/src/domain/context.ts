@@ -34,6 +34,13 @@
  * `project` and inside its own `custom_fields`: those are the class's
  * vocabulary, exactly as `domain/custom-fields.ts` says of the names it carries
  * through to a 400. The CODE around them is English (D18).
+ *
+ * An item of that list has five keys. The first three (`id`, `pergunta`,
+ * `resposta`) are the frozen vocabulary above. The other two, `kind` and
+ * `context`, were added in t1866 and are born in English (D18): the request's own
+ * kind, and the `context` its asker gave, returned as the same string and `null`
+ * when none was given — so a graph pairs an answer with its question by data,
+ * never by the question's text.
  */
 
 import type { ScalarMap } from './custom-fields.ts';
@@ -114,6 +121,16 @@ export interface AnsweredRequest {
   id: string;
   pergunta: string;
   resposta: string;
+  /** The request's own kind, `question` or `approval` (t1866). */
+  kind: string;
+  /**
+   * What the asker gave to identify the question, exactly as it gave it (t1866).
+   *
+   * An arbitrary string — prose from some askers, JSON only when the asker wrote
+   * JSON — and never parsed here. `null` when none was given; `undefined` from a
+   * source that predates the field is projected as `null` too.
+   */
+  context?: string | null;
 }
 
 /**
@@ -265,6 +282,8 @@ export function buildNodeInput(sources: ContextSources): Record<string, unknown>
     id: request.id,
     pergunta: request.pergunta,
     resposta: request.resposta,
+    kind: request.kind,
+    context: request.context ?? null,
   }));
 
   input.traversal = {

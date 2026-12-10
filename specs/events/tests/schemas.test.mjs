@@ -370,8 +370,8 @@ test('t1716 — job.blocked.data.code is a closed enum with null, and the taxono
   assert.deepEqual([...code.type].sort(), ['null', 'string']);
   assert.ok(code.enum.includes(null), 'null is a valid answer: a block from before codes');
   const codes = code.enum.filter((value) => value !== null);
-  assert.equal(codes.length, 26);
-  assert.equal(new Set(codes).size, 26);
+  assert.equal(codes.length, 27);
+  assert.equal(new Set(codes).size, 27);
   assert.deepEqual([...data.type].sort(), ['null', 'object']);
 
   const doc = readFileSync(fileURLToPath(new URL('../taxonomy.md', import.meta.url)), 'utf8');

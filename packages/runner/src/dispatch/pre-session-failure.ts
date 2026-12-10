@@ -40,6 +40,9 @@
  * (`command-line-limit.ts`). It is decided at render time, before the worktree,
  * from the final argv and the templates it was built from, so the reason can
  * name the placeholder to switch to `{{input_file.<path>}}`.
+ * t1905 added a second measured cause beside it: an agent node whose rendered
+ * input values are over the prompt cap, refused at the same render time so that
+ * no session ever opens on a cut input (`input_values_too_large`).
  *
  * **The eighth arrived with t370**, and it is the one that reaches off this
  * machine: a node declares `external.inputs`, the runner calls the named MCP
@@ -103,6 +106,7 @@ import { SessionStartError } from '../engine/types.ts';
 import { ExternalInputResolutionError } from '../mcp/resolve-external-inputs.ts';
 import type { RunnerBlock, RunnerBlockCode } from './block-codes.ts';
 import { CommandLineTooLongError } from './command-line-limit.ts';
+import { InputValuesTooLargeError } from './render-input-values.ts';
 import {
   SkillNotRegisteredError,
   SkillPinMismatchError,
@@ -360,6 +364,31 @@ export function classifyPreSessionBlock(error: unknown, job: PreSessionJob): Run
       `${String(error.limit)} (${where}, the longest). ${fix} No session was opened and nothing ` +
       'was spawned: the same manifest and the same input fail the same way on every retry. ' +
       'Fix the manifest and unblock.'
+    );
+  }
+
+  // t1905. The input values of an agent node measured over the prompt cap at
+  // render time. The same input measures the same on every retry, so it blocks
+  // on the first failure; the reason names the heaviest keys because that is
+  // where the fix starts.
+  if (error instanceof InputValuesTooLargeError) {
+    const heaviest = error.largestKeys
+      .map((entry) => `\`${entry.key}\` (${String(entry.bytes)} bytes)`)
+      .join(', ');
+    return at(
+      'input_values_too_large',
+      {
+        skill_id: error.skillId,
+        measured_bytes: error.measuredBytes,
+        cap_bytes: error.capBytes,
+        largest_keys: error.largestKeys.map((entry) => ({ key: entry.key, bytes: entry.bytes })),
+      },
+      `Node \`${error.nodeId}\` pins skill \`${error.skillId}\`, whose input values measure ` +
+      `${String(error.measuredBytes)} bytes, over the prompt cap of ${String(error.capBytes)}` +
+      `${heaviest === '' ? '' : ` (largest: ${heaviest})`}. No session was opened: a session ` +
+      'never starts on an input that was cut, and the same input measures the same on every ' +
+      'retry. Shrink or split what the upstream node produces, or narrow the skill\'s declared ' +
+      '`input` (its `properties`/`required` select what renders), and unblock.'
     );
   }
 

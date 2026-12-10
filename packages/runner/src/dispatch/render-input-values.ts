@@ -25,13 +25,24 @@
  * the precedent: the piece that can be named separately moves out, carrying the
  * part of the argument that belongs to it. The composition stays over there.
  *
- * ## What this module deliberately does NOT do
+ * ## What this module refuses, and what it does not
  *
- * It never refuses. A key the schema declares and the resolved input does not
- * carry is left out of the block, silently, because the one refusal over missing
- * data is `UnresolvedPlaceholderError` — over a BODY that names it — and a second
- * gate here would block dispatches whose manifest asked for nothing of the sort.
- * The block reports what there is; it does not judge whether it is enough.
+ * It never refuses over MISSING data. A key the schema declares and the resolved
+ * input does not carry is left out of the block, silently, because the one
+ * refusal over missing data is `UnresolvedPlaceholderError` — over a BODY that
+ * names it — and a second gate here would block dispatches whose manifest asked
+ * for nothing of the sort. The block reports what there is; it does not judge
+ * whether it is enough.
+ *
+ * It does refuse over TOO MUCH data, since t1905, and only for agent sessions.
+ * {@link assertInputValuesFit} measures the selection before anything is
+ * composed, and `renderSkillInstructions` calls it for every node that is not on
+ * the `shell` engine: a session must never start on an input that was cut, and
+ * a cut recorded only inside the prompt text was invisible to every client of
+ * the engine. The refusal becomes the `input_values_too_large` block
+ * (`pre-session-failure.ts`). The cut-and-mark path in
+ * {@link renderInputValues} stays, and only shell nodes reach it: their
+ * instructions are documentation no process reads.
  *
  * English, the rendered content included (D24, t309). The block this composes
  * is spread straight into `render-skill-instructions.ts`'s text, so an
@@ -229,4 +240,119 @@ export function renderInputValues(
 
   lines.push('');
   return lines;
+}
+
+/** One top-level key of the selection, and the bytes its value fences to alone. */
+export interface InputValueKeySize {
+  key: string;
+  bytes: number;
+}
+
+/** What {@link measureInputValues} found. */
+export interface InputValuesMeasure {
+  /** UTF-8 bytes of the exact text the block would fence. */
+  measured_bytes: number;
+  /** The heaviest top-level keys, at most {@link LARGEST_KEYS_LIMIT}. */
+  largest_keys: InputValueKeySize[];
+}
+
+/**
+ * How many keys a refusal names. Five, so the `job.blocked` event stays small
+ * and fixed-shape however many keys the input has (t1905, failure mode 2).
+ */
+const LARGEST_KEYS_LIMIT = 5;
+
+/** UTF-8 bytes of a value pretty-printed the way the block prints it; 0 for `undefined`. */
+function prettyBytes(value: unknown): number {
+  const text = JSON.stringify(value, null, 2) as string | undefined;
+  return text === undefined ? 0 : Buffer.byteLength(text, 'utf8');
+}
+
+/**
+ * Measures the input-values block before it is rendered (t1905, FR1).
+ *
+ * The figure is of the SELECTION — the same {@link selectInputValues} the block
+ * renders — so a key the skill does not declare never counts against it. Each
+ * key's value is measured on its own; the list is sorted by bytes descending,
+ * ties keep the selection's order (`Array.prototype.sort` is stable), and only
+ * the first five are kept.
+ *
+ * @param declared The skill's `input`, as the registry projects it.
+ * @param input The already-resolved input object of this node.
+ * @returns The measured size and the heaviest keys.
+ */
+export function measureInputValues(
+  declared: unknown,
+  input: Record<string, unknown>,
+): InputValuesMeasure {
+  const selection = selectInputValues(declared, input);
+  const sizes = Object.keys(selection).map((key) => ({ key, bytes: prettyBytes(selection[key]) }));
+  sizes.sort((left, right) => right.bytes - left.bytes);
+  return {
+    measured_bytes: prettyBytes(selection),
+    largest_keys: sizes.slice(0, LARGEST_KEYS_LIMIT),
+  };
+}
+
+/**
+ * The input values of an agent node are over {@link INPUT_VALUES_CAP_BYTES}
+ * (t1905, FR2).
+ *
+ * Raised before any text is composed, inside the pre-worktree window, so the
+ * dispatch blocks the job with `input_values_too_large` and no session, worktree
+ * or input-files directory ever exists.
+ */
+export class InputValuesTooLargeError extends Error {
+  readonly nodeId: string;
+  readonly skillId: string;
+  readonly measuredBytes: number;
+  readonly capBytes: number;
+  readonly largestKeys: ReadonlyArray<{ key: string; bytes: number }>;
+
+  constructor(details: {
+    nodeId: string;
+    skillId: string;
+    measuredBytes: number;
+    largestKeys: ReadonlyArray<{ key: string; bytes: number }>;
+  }) {
+    super(
+      `node "${details.nodeId}" pins skill "${details.skillId}", whose input values measure ` +
+        `${String(details.measuredBytes)} bytes, over the prompt cap of ` +
+        `${String(INPUT_VALUES_CAP_BYTES)}: a session never opens on a cut input`,
+    );
+    this.name = 'InputValuesTooLargeError';
+    this.nodeId = details.nodeId;
+    this.skillId = details.skillId;
+    this.measuredBytes = details.measuredBytes;
+    this.capBytes = INPUT_VALUES_CAP_BYTES;
+    this.largestKeys = details.largestKeys.map((entry) => ({ key: entry.key, bytes: entry.bytes }));
+  }
+}
+
+/**
+ * Refuses an input whose block would be cut (t1905, FR2/FR3).
+ *
+ * Exactly at the cap is not over: the block renders whole, as
+ * {@link renderInputValues} always rendered it.
+ *
+ * @param declared The skill's `input`, as the registry projects it.
+ * @param input The already-resolved input object of this node.
+ * @param nodeId The node being dispatched.
+ * @param skillId The skill it pins.
+ * @throws {InputValuesTooLargeError} The selection measures over the cap.
+ */
+export function assertInputValuesFit(
+  declared: unknown,
+  input: Record<string, unknown>,
+  nodeId: string,
+  skillId: string,
+): void {
+  const measured = measureInputValues(declared, input);
+  if (measured.measured_bytes <= INPUT_VALUES_CAP_BYTES) return;
+  throw new InputValuesTooLargeError({
+    nodeId,
+    skillId,
+    measuredBytes: measured.measured_bytes,
+    largestKeys: measured.largest_keys,
+  });
 }

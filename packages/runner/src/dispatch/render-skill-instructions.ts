@@ -93,6 +93,7 @@
  */
 
 import { ControlPlaneClientError } from '../controller/control-plane-client.ts';
+import { SHELL_ENGINE_NAME } from '../engine/shell-command.ts';
 import type { SessionPermissions } from '../engine/types.ts';
 import {
   ALWAYS_ESCALATION_PROTOCOL,
@@ -102,7 +103,8 @@ import {
 import { checkCommandLine, CommandLineTooLongError } from './command-line-limit.ts';
 import { interpolate, type InputFileCollector, type PlannedInputFile } from './interpolate-input.ts';
 import { renderCommand, type RenderedCommand } from './render-command.ts';
-import { renderInputValues } from './render-input-values.ts';
+import { assertInputValuesFit, renderInputValues } from './render-input-values.ts';
+import { resolveEngine } from './resolve-engine.ts';
 import { resolveEscalationPolicy, type ResolvedNode } from './resolve-node.ts';
 import { hasOutputSchema, resultProtocol } from './result-protocol.ts';
 
@@ -511,6 +513,8 @@ function render(
  *   carry.
  * @throws {CommandLineTooLongError} The command line is one the platform cannot
  *   spawn.
+ * @throws {InputValuesTooLargeError} An agent node's input values are over the
+ *   prompt cap (t1905).
  */
 export async function renderSkillInstructions(
   resolved: ResolvedNode,
@@ -567,6 +571,12 @@ export async function renderSkillInstructions(
     if (violation !== null) {
       throw new CommandLineTooLongError({ ...violation, nodeId: resolved.node.id, skillId: pin.id });
     }
+  }
+
+  // Last of the refusals, and only for agent sessions (t1905): a session never
+  // opens on a cut input, while a shell node's prompt is read by no process.
+  if (resolveEngine(resolved) !== SHELL_ENGINE_NAME) {
+    assertInputValuesFit(skill.input, input, resolved.node.id, pin.id);
   }
 
   return {

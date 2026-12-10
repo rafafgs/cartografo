@@ -197,6 +197,7 @@ plane checks the code and that `data` is an object, not the keys inside it.
 | `permission_policy_refused` | runner, before a session: the engine cannot apply the permission policy | `node_id` |
 | `capability_unmapped` | runner, before a session: no model mapped for the capability | `node_id`, `engine`, `capability`, `variable` |
 | `command_line_too_long` | runner, before a session: measured, or refused by the spawn | `node_id`, `platform_code`, `measured`, `limit` |
+| `input_values_too_large` | runner, before a session: the rendered input values are over the prompt cap | `node_id`, `skill_id`, `measured_bytes`, `cap_bytes`, `largest_keys` (list of `{key, bytes}`) |
 | `graph_version_missing` | runner, before a session: the graph version answers 404 | `node_id`, `graph_version_id` |
 | `executor_environment_failed` | runner, before a session: the test bench read failed and will fail again | `node_id`, `command` |
 | `external_input_failed` | runner, before a session: a declared external input could not be fetched | `node_id`, `input_name`, `server`, `tool`, `failure` |

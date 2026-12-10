@@ -35,6 +35,7 @@ export const BLOCK_CODES = [
   'permission_policy_refused',
   'capability_unmapped',
   'command_line_too_long',
+  'input_values_too_large',
   'graph_version_missing',
   'executor_environment_failed',
   'external_input_failed',

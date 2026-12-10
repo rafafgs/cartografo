@@ -23,6 +23,7 @@ import { CommandLineTooLongError } from '../../src/dispatch/command-line-limit.t
 import type { ControlPlaneCall } from '../../src/dispatch/control-plane-client.ts';
 import { createClaudeCodeDispatch } from '../../src/dispatch/dispatch.ts';
 import * as preSession from '../../src/dispatch/pre-session-failure.ts';
+import * as inputValues from '../../src/dispatch/render-input-values.ts';
 import { handlePreSessionFailure, PreSessionFailureTracker } from '../../src/dispatch/pre-session-retry.ts';
 import {
   SkillNotRegisteredError,
@@ -57,6 +58,7 @@ const RUNNER_CODES = [
   'permission_policy_refused',
   'capability_unmapped',
   'command_line_too_long',
+  'input_values_too_large',
   'graph_version_missing',
   'executor_environment_failed',
   'external_input_failed',
@@ -100,12 +102,12 @@ function recorder(): { blocks: unknown[]; call: ControlPlaneCall } {
 
 const JOB = Object.freeze({ id: 7, current_node_id: 'review', graph_version_id: 'sha256:v1' });
 
-test('AT13 — RUNNER_BLOCK_CODES is exactly the 22 runner codes', async () => {
+test('AT13 — RUNNER_BLOCK_CODES is exactly the 23 runner codes', async () => {
   assert.ok(existsSync(path.join(PACKAGE_ROOT, LIST_PATH)), `artifact does not exist yet: packages/runner/${LIST_PATH}`);
   const { RUNNER_BLOCK_CODES } = (await import(new URL(`../../${LIST_PATH}`, import.meta.url).href)) as {
     RUNNER_BLOCK_CODES: readonly string[];
   };
-  assert.equal(RUNNER_CODES.length, 22);
+  assert.equal(RUNNER_CODES.length, 23);
   assert.deepEqual([...RUNNER_BLOCK_CODES].sort(), [...RUNNER_CODES].sort());
 });
 
@@ -198,6 +200,25 @@ function startError(message: string, code?: string): SessionStartError {
   return new SessionStartError(message, code === undefined ? undefined : { cause: { code } });
 }
 
+/**
+ * The t1905 error, built when a case reads it rather than when the file loads:
+ * a constructor that does not exist yet fails the cases that need it, not the
+ * whole file.
+ */
+function inputValuesTooLarge(): Error {
+  return new inputValues.InputValuesTooLargeError({
+    nodeId: 'review',
+    skillId: 'collect',
+    measuredBytes: 80013,
+    largestKeys: [{ key: 'x', bytes: 80002 }],
+  });
+}
+
+/** An entry's error, or the thunk that builds it. */
+function errorOf(raw: unknown): unknown {
+  return typeof raw === 'function' ? (raw as () => unknown)() : raw;
+}
+
 const CLASSIFIED: Array<[string, unknown, Record<string, unknown>]> = [
   [
     'skill_input_unresolved',
@@ -254,6 +275,17 @@ const CLASSIFIED: Array<[string, unknown, Record<string, unknown>]> = [
     { node_id: 'review', platform_code: 'E2BIG', measured: null, limit: null },
   ],
   [
+    'input_values_too_large',
+    inputValuesTooLarge,
+    {
+      node_id: 'review',
+      skill_id: 'collect',
+      measured_bytes: 80013,
+      cap_bytes: 65536,
+      largest_keys: [{ key: 'x', bytes: 80002 }],
+    },
+  ],
+  [
     'graph_version_missing',
     new ControlPlaneClientError('unknown_graph_version', 404, {}),
     { node_id: 'review', graph_version_id: 'sha256:v1' },
@@ -279,7 +311,8 @@ const CLASSIFIED: Array<[string, unknown, Record<string, unknown>]> = [
 test('AT15 — the classifier answers the code and keys of every cause, and it is what gets posted', async () => {
   const { classifyPreSessionBlock, classifyPreSessionFailure } = preSession;
 
-  for (const [code, error, data] of CLASSIFIED) {
+  for (const [code, raw, data] of CLASSIFIED) {
+    const error = errorOf(raw);
     const block = classifyPreSessionBlock(error, JOB);
     assert.ok(block !== null, code);
     assert.equal(block.code, code);
@@ -306,6 +339,18 @@ test('AT15 — the classifier answers the code and keys of every cause, and it i
     assert.equal(classifyPreSessionFailure(error, JOB), null);
     assert.equal(classifyPreSessionBlock(error, JOB), null);
   }
+});
+
+test('t1905 AT8 — the input_values_too_large reason names what to fix', () => {
+  const block = preSession.classifyPreSessionBlock(inputValuesTooLarge(), JOB);
+  assert.ok(block !== null);
+  assert.equal(block.code, 'input_values_too_large');
+  const { reason } = block;
+  for (const fact of ['review', 'collect', '`x`', 'No session was opened']) {
+    assert.ok(reason.includes(fact), `the reason names ${fact}: ${reason}`);
+  }
+  assert.ok(/80[,.]?013/.test(reason), `the reason names the measured bytes: ${reason}`);
+  assert.ok(/65[,.]?536/.test(reason), `the reason names the cap: ${reason}`);
 });
 
 test('AT16 — below the ceiling nothing is posted; at it, the retries are named', async () => {

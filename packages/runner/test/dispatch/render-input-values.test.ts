@@ -254,3 +254,132 @@ test('t267 — an empty selection still renders, and says so as JSON', async () 
   // session gets is an honest empty object, which is a fact it can act on.
   assert.equal(fencedText(renderInputValues({ required: ['nota'] }, {})), '{}');
 });
+
+/* -------------------------------------------------------------------------- */
+/* t1905 — over the cap, an agent session is refused instead of cut           */
+/* -------------------------------------------------------------------------- */
+
+/** The bytes of the text the block would fence for this selection. */
+function fencedBytes(selection: Record<string, unknown>): number {
+  return Buffer.byteLength(JSON.stringify(selection, null, 2), 'utf8');
+}
+
+/** Runs `assertInputValuesFit` and returns what it threw, failing if it did not. */
+async function refusalOf(
+  declared: unknown,
+  input: Record<string, unknown>,
+): Promise<InputValuesModule.InputValuesTooLargeError> {
+  const { assertInputValuesFit, InputValuesTooLargeError } = await loadModule();
+  let caught: unknown = null;
+  try {
+    assertInputValuesFit(declared, input, 'review', 'collect');
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(
+    caught instanceof InputValuesTooLargeError,
+    `expected InputValuesTooLargeError, got: ${String(caught)}`,
+  );
+  return caught;
+}
+
+test('t1905 AT1 — measure equals the fenced text, over the selection only', async () => {
+  const { measureInputValues } = await loadModule();
+
+  const value = 'a'.repeat(80_000);
+  const measured = measureInputValues(
+    { properties: { x: {} } },
+    { x: value, undeclared: 'b'.repeat(10_000) },
+  );
+
+  assert.equal(measured.measured_bytes, 80_013, 'the same figure the t267 cut fixture measures');
+  assert.equal(Buffer.byteLength(JSON.stringify(value, null, 2), 'utf8'), 80_002);
+  assert.deepEqual(
+    measured.largest_keys,
+    [{ key: 'x', bytes: 80_002 }],
+    'a key the schema does not declare is not measured and does not appear',
+  );
+});
+
+test('t1905 AT2 — exactly at the cap fits and renders whole; one byte more is refused', async () => {
+  const { assertInputValuesFit, renderInputValues, INPUT_VALUES_CAP_BYTES } = await loadModule();
+  const declared = { properties: { x: {} } };
+
+  const atCap = { x: 'a'.repeat(INPUT_VALUES_CAP_BYTES - 13) };
+  assert.equal(fencedBytes(atCap), 65_536, 'the fixture measures exactly the cap');
+
+  assert.equal(assertInputValuesFit(declared, atCap, 'review', 'collect'), undefined);
+  const lines = renderInputValues(declared, atCap);
+  assert.equal(fencedText(lines), JSON.stringify(atCap, null, 2), 'rendered whole');
+  assert.deepEqual(afterFence(lines), [], 'and with no marker line');
+
+  const overCap = { x: 'a'.repeat(INPUT_VALUES_CAP_BYTES - 12) };
+  const refusal = await refusalOf(declared, overCap);
+  assert.equal(refusal.name, 'InputValuesTooLargeError');
+  assert.equal(refusal.measuredBytes, 65_537);
+  assert.equal(refusal.capBytes, 65_536);
+  assert.equal(refusal.nodeId, 'review');
+  assert.equal(refusal.skillId, 'collect');
+  assert.deepEqual(refusal.largestKeys, [{ key: 'x', bytes: 65_537 - 11 }]);
+});
+
+test('t1905 AT2 — the size is in bytes, not characters', async () => {
+  const input = { xy: 'é'.repeat(40_000) };
+  assert.ok(JSON.stringify(input, null, 2).length < 65_536, 'under the cap in characters');
+
+  const refusal = await refusalOf({ properties: { xy: {} } }, input);
+  assert.equal(refusal.measuredBytes, fencedBytes(input));
+  assert.ok(refusal.measuredBytes > 80_000);
+});
+
+test('t1905 AT3 — largest keys are bounded to five and ordered by bytes', async () => {
+  const input: Record<string, unknown> = {};
+  for (let i = 0; i < 1_000; i += 1) input[`k_${String(i)}`] = 'x'.repeat(i * 100);
+
+  const refusal = await refusalOf({}, input);
+  assert.equal(refusal.largestKeys.length, 5);
+  assert.deepEqual(
+    refusal.largestKeys.map((entry) => entry.key),
+    ['k_999', 'k_998', 'k_997', 'k_996', 'k_995'],
+  );
+  assert.deepEqual(
+    refusal.largestKeys.map((entry) => entry.bytes),
+    [999, 998, 997, 996, 995].map((i) => i * 100 + 2),
+  );
+});
+
+test('t1905 AT3 — equal-sized keys keep the selection\'s order', async () => {
+  const input = { a: 'x'.repeat(40_000), b: 'y'.repeat(40_000), c: 1 };
+
+  const declaredOrder = await refusalOf({ properties: { a: {}, b: {}, c: {} } }, input);
+  assert.deepEqual(declaredOrder.largestKeys, [
+    { key: 'a', bytes: 40_002 },
+    { key: 'b', bytes: 40_002 },
+    { key: 'c', bytes: 1 },
+  ]);
+
+  const reversed = await refusalOf({ properties: { b: {}, a: {} } }, input);
+  assert.deepEqual(
+    reversed.largestKeys.map((entry) => entry.key),
+    ['b', 'a'],
+    'the tie keeps the order the schema selected, not the input\'s',
+  );
+});
+
+test('t1905 AT3 — a value that serializes to undefined measures 0', async () => {
+  const { measureInputValues } = await loadModule();
+  const measured = measureInputValues({}, { gone: undefined, fn: () => 1, kept: 'v' });
+  assert.deepEqual(measured.largest_keys, [
+    { key: 'kept', bytes: 3 },
+    { key: 'gone', bytes: 0 },
+    { key: 'fn', bytes: 0 },
+  ]);
+});
+
+test('t1905 AT4 — under the cap nothing is refused', async () => {
+  const { assertInputValuesFit } = await loadModule();
+  assert.equal(
+    assertInputValuesFit({ required: ['nota'] }, { nota: 'the note from the previous node' }, 'review', 'collect'),
+    undefined,
+  );
+});

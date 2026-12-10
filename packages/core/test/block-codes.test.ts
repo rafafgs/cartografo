@@ -59,6 +59,7 @@ const ALL_CODES = [
   'permission_policy_refused',
   'capability_unmapped',
   'command_line_too_long',
+  'input_values_too_large',
   'graph_version_missing',
   'executor_environment_failed',
   'external_input_failed',
@@ -142,7 +143,7 @@ async function endSession(ctx: TestContext, jobId: number, ending: Record<string
 
 /* -------------------------------------------------------------------------- */
 
-test('AT1 — the closed list: 26 codes, the runner’s 22 plus four, the schema’s enum', async () => {
+test('AT1 — the closed list: 27 codes, the runner’s 23 plus four, the schema’s enum', async () => {
   const { BLOCK_CODES } = await blockCodes();
   const runnerPath = path.join(REPO_ROOT, 'packages/runner/src/dispatch/block-codes.ts');
   assert.ok(existsSync(runnerPath), 'artifact does not exist yet: packages/runner/src/dispatch/block-codes.ts');
@@ -150,7 +151,7 @@ test('AT1 — the closed list: 26 codes, the runner’s 22 plus four, the schema
     new URL('../../runner/src/dispatch/block-codes.ts', import.meta.url).href
   )) as { RUNNER_BLOCK_CODES: readonly string[] };
 
-  assert.equal(ALL_CODES.length, 26);
+  assert.equal(ALL_CODES.length, 27);
   assert.deepEqual([...BLOCK_CODES].sort(), [...ALL_CODES].sort());
   assert.deepEqual([...BLOCK_CODES].sort(), [...RUNNER_BLOCK_CODES, ...CORE_ONLY].sort());
 

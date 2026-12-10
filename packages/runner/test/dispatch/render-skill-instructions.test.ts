@@ -1081,33 +1081,13 @@ test('AT21 — a skill declaring no shape at all gets the whole resolved input',
   );
 });
 
-test('AT22 — an oversized input is cut at the cap, and the cut says so', async () => {
-  const { INPUT_VALUES_CAP_BYTES } = await loadInputValues();
-
+/**
+ * Rewritten by t1905. Its over-cap half used to pin the cut-and-mark block; an
+ * agent session over the cap is now refused before any text is composed (that
+ * half is t1905 AT5, below). The under-cap half is unchanged.
+ */
+test('AT22 — an input under the cap renders with no marker line', async () => {
   const declared = { type: 'object', properties: { x: { type: 'string' } } };
-  const big = { x: 'a'.repeat(80_000) };
-  const originalBytes = Buffer.byteLength(JSON.stringify(big, null, 2), 'utf8');
-  assert.equal(originalBytes, 80_013, 'the fixture has to be over the cap by a known amount');
-
-  const block = inputValuesBlock(await renderValues(declared, big));
-
-  assert.ok(
-    block.includes('65.536') && block.includes('80.013'),
-    `the marker names both the bytes shown and the bytes there were: ${block.slice(-400)}`,
-  );
-  assert.ok(
-    block.includes('GET /v1/jobs/:id/context'),
-    'and points at where the whole object still lives',
-  );
-  assert.ok(
-    !block.includes('a'.repeat(80_000)),
-    'the whole value must not be in the prompt: that is what the cap is for',
-  );
-  assert.ok(
-    Buffer.byteLength(block, 'utf8') < INPUT_VALUES_CAP_BYTES + 1_000,
-    'and the block as a whole stays near the cap, marker included',
-  );
-
   const small = inputValuesBlock(await renderValues(declared, { x: 'fits with room to spare' }));
   assert.ok(
     !small.includes('bytes'),
@@ -1328,4 +1308,78 @@ test('AT27 — a manifest with no command block renders exactly what it always r
     'absent means absent: every agent node in every registered graph produces a spec with no command',
   );
   assert.ok(rendered.instructions.length > 0, 'and the rest of the rendering is untouched');
+});
+
+/* -------------------------------------------------------------------------- */
+/* t1905 — an agent node over the input cap is refused before composing        */
+/* -------------------------------------------------------------------------- */
+
+const OVER_CAP_DECLARED = { type: 'object', properties: { x: { type: 'string' } } };
+const OVER_CAP_INPUT = { x: 'a'.repeat(80_000) };
+
+test('t1905 AT5 — an agent node over the cap is refused before anything is composed', async () => {
+  const { renderSkillInstructions } = await loadModule();
+  const { InputValuesTooLargeError } = await loadInputValues();
+
+  await assert.rejects(
+    async () =>
+      renderSkillInstructions(
+        resolvedNode(SINGLE_EDGE),
+        (await makeReader(registeredSkill({ input: OVER_CAP_DECLARED }))).read,
+        OVER_CAP_INPUT,
+      ),
+    (error: unknown) => {
+      assert.ok(
+        error instanceof InputValuesTooLargeError,
+        `expected InputValuesTooLargeError, got: ${String(error)}`,
+      );
+      assert.equal(error.nodeId, 'conferir');
+      assert.equal(error.skillId, SKILL_ID);
+      assert.equal(error.measuredBytes, 80_013);
+      return true;
+    },
+  );
+});
+
+test('t1905 AT6 — a shell node is exempt, and keeps today\'s cut-and-mark block', async () => {
+  const { renderSkillInstructions } = await loadModule();
+
+  const shell = resolvedNode(SINGLE_EDGE);
+  const node = { ...shell.node, engine: 'shell' } as ResolveModule.ResolvedNode['node'];
+  const rendered = await renderSkillInstructions(
+    { ...shell, node },
+    (await makeReader(registeredSkill({ input: OVER_CAP_DECLARED, command: { argv: ['/bin/true'] } }))).read,
+    OVER_CAP_INPUT,
+  );
+
+  assert.ok(rendered !== null);
+  assert.ok(
+    rendered.instructions.includes('Cut at the prompt limit'),
+    'no process reads a shell node\'s instructions, so the block renders as it always did',
+  );
+});
+
+test('t1905 AT7 — an unresolved placeholder still reports before the input size', async () => {
+  const { renderSkillInstructions } = await loadModule();
+  const UnresolvedPlaceholderError = await loadUnresolvedError();
+
+  await assert.rejects(
+    async () =>
+      renderSkillInstructions(
+        resolvedNode(SINGLE_EDGE),
+        (
+          await makeReader(
+            registeredSkill({ input: OVER_CAP_DECLARED, instructions: 'Read {{input.missing}}.' }),
+          )
+        ).read,
+        OVER_CAP_INPUT,
+      ),
+    (error: unknown) => {
+      assert.ok(
+        error instanceof UnresolvedPlaceholderError,
+        `expected UnresolvedPlaceholderError, got: ${String(error)}`,
+      );
+      return true;
+    },
+  );
 });

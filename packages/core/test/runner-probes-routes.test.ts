@@ -32,6 +32,8 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 import { request, requireArtifacts, startControlPlane, type TestContext } from './support.ts';
@@ -72,10 +74,24 @@ interface ProbeWorkspace {
   worktrees_root_writable: boolean;
 }
 
+/** The tool-surface half (t1974): an unknown, or the adapter's static claim. */
+type ProbeToolSurface =
+  | { supported: false }
+  | {
+      supported: true;
+      closed: boolean;
+      mechanism: string;
+      closed_by: string[];
+      outside: Array<{ name: string }>;
+      not_closed: string[];
+      reason: string | null;
+    };
+
 interface StoredProbe {
   runner_id: string;
   cli: ProbeCli;
   mcp: ProbeMcp;
+  tool_surface: ProbeToolSurface;
   workspace: ProbeWorkspace;
   reported_at: string;
 }
@@ -130,8 +146,11 @@ function report(overrides: {
   cli?: Partial<ProbeCli>;
   mcp?: ProbeMcp;
   workspace?: Partial<ProbeWorkspace>;
+  /** `undefined` leaves the key out, as an older runner does; see `t1974`. */
+  tool_surface?: unknown;
+  omitToolSurface?: boolean;
 } = {}): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     cli: { available: true, version: '2.1.263', authenticated: true, ...overrides.cli },
     mcp: overrides.mcp ?? {
       supported: true,
@@ -150,6 +169,10 @@ function report(overrides: {
       ...overrides.workspace,
     },
   };
+  if (overrides.omitToolSurface !== true) {
+    body.tool_surface = 'tool_surface' in overrides ? overrides.tool_surface : { supported: false };
+  }
+  return body;
 }
 
 /** Every runner the operator can see, with whatever probe it reported. */
@@ -482,4 +505,238 @@ test('t401 AT14 — a runner credential still cannot read the fleet', async (t) 
     'embedding the probe in this route must not have widened who may call it',
   );
   assert.equal(refused.body.error, 'out_of_scope_credential');
+});
+
+/* -------------------------------------------------------------------------- */
+/* t1974 — the probe carries the adapter's tool-surface audit                  */
+/* -------------------------------------------------------------------------- */
+
+/** The artifacts t1974 adds; the initial red names the missing one. */
+const T1974_ARTIFACTS = Object.freeze({
+  migration: 'migrations/0042_runner_tool_surface.sql',
+  repository: 'src/repositories/runner-probes.ts',
+  routes: 'src/routes/runners.ts',
+});
+
+/** A supported audit that says closed. */
+const AUDIT_CLOSED: ProbeToolSurface = {
+  supported: true,
+  closed: true,
+  mechanism: 'every session starts with an explicit MCP config and strict mode',
+  closed_by: ['--strict-mcp-config'],
+  outside: [],
+  not_closed: ['skills', 'plugins'],
+  reason: null,
+};
+
+/** A supported audit that says not closed, with servers named and a reason. */
+const AUDIT_OPEN: ProbeToolSurface = {
+  supported: true,
+  closed: false,
+  mechanism: 'a user-level server list is merged in',
+  closed_by: [],
+  outside: [{ name: 'github' }, { name: 'slack' }],
+  not_closed: ['skills'],
+  reason: 'two servers sit outside the list',
+};
+
+/** Posts a report for `id` and returns the raw answer. */
+function postProbe(ctx: TestContext, id: string, token: string, body: unknown) {
+  return call<{ probe: StoredProbe } & ErrorBody>(ctx, 'POST', `/v1/runners/${id}/probes`, token, body);
+}
+
+/** The recheck a runner sees pending, or `null`. */
+async function pendingRecheck(ctx: TestContext, id: string, token: string): Promise<StoredRecheck | null> {
+  const answer = await call<{ recheck: StoredRecheck | null }>(
+    ctx,
+    'GET',
+    `/v1/runners/${id}/rechecks`,
+    token,
+  );
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  return answer.body.recheck;
+}
+
+test('t1974 AT7 — a full supported tool_surface is accepted and answered back as sent', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const token = await pairedRunnerToken(ctx, 'runner-t1974-at7');
+
+  const stored = await postProbe(ctx, 'runner-t1974-at7', token, report({ tool_surface: AUDIT_OPEN }));
+  assert.equal(stored.status, 200, JSON.stringify(stored.body));
+  assert.deepEqual(stored.body.probe.tool_surface, AUDIT_OPEN);
+
+  const closed = await postProbe(ctx, 'runner-t1974-at7', token, report({ tool_surface: AUDIT_CLOSED }));
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.deepEqual(closed.body.probe.tool_surface, AUDIT_CLOSED, 'reason: null survives as null');
+});
+
+test('t1974 AT8 — a malformed tool_surface is refused by field and writes nothing', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const id = 'runner-t1974-at8';
+  const token = await pairedRunnerToken(ctx, id);
+
+  const good = await postProbe(ctx, id, token, report({ tool_surface: AUDIT_CLOSED }));
+  assert.equal(good.status, 200, JSON.stringify(good.body));
+  await request(ctx, 'POST', `/v1/runners/${id}/rechecks`);
+  assert.notEqual(await pendingRecheck(ctx, id, token), null, 'the precondition: a recheck is pending');
+
+  const supported = (patch: Record<string, unknown>): Record<string, unknown> => ({ ...AUDIT_CLOSED, ...patch });
+  const malformed: Array<[string, unknown]> = [
+    ['tool_surface', null],
+    ['tool_surface', 'closed'],
+    ['tool_surface', []],
+    ['tool_surface.supported', {}],
+    ['tool_surface.supported', { supported: 'yes' }],
+    ['tool_surface.closed', supported({ closed: 'true' })],
+    ['tool_surface.mechanism', supported({ mechanism: '' })],
+    ['tool_surface.closed_by', supported({ closed_by: 'x' })],
+    ['tool_surface.closed_by', supported({ closed_by: [''] })],
+    ['tool_surface.outside', supported({ outside: [{}] })],
+    ['tool_surface.outside', supported({ outside: ['a'] })],
+    ['tool_surface.not_closed', supported({ not_closed: [1] })],
+    ['tool_surface.reason', supported({ reason: 7 })],
+  ];
+
+  for (const [field, value] of malformed) {
+    const refused = await postProbe(ctx, id, token, report({ tool_surface: value }));
+    assert.equal(refused.status, 400, `${field} / ${JSON.stringify(value)}: ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body.error, 'invalid_body');
+    assert.ok(
+      (refused.body.message ?? '').includes(field),
+      `the refusal names "${field}"; got ${JSON.stringify(refused.body)}`,
+    );
+  }
+
+  const [runner] = await fleet(ctx);
+  assert.deepEqual(runner?.probe?.tool_surface, AUDIT_CLOSED, 'the earlier good probe is unchanged');
+  assert.equal(runner?.probe?.reported_at, good.body.probe.reported_at);
+  const stillPending = await pendingRecheck(ctx, id, token);
+  assert.notEqual(stillPending, null, 'a refused report does not serve the recheck');
+  assert.equal(stillPending?.served_at, null);
+});
+
+test('t1974 AT9 — a report replaces the audit, never merges with it', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const id = 'runner-t1974-at9';
+  const token = await pairedRunnerToken(ctx, id);
+
+  await postProbe(ctx, id, token, report({ tool_surface: AUDIT_CLOSED }));
+  const unsupported = await postProbe(ctx, id, token, report({ tool_surface: { supported: false } }));
+  assert.deepEqual(unsupported.body.probe.tool_surface, { supported: false });
+  const keys = Object.keys(unsupported.body.probe.tool_surface);
+  for (const leaked of ['closed', 'mechanism', 'closed_by', 'outside', 'not_closed', 'reason']) {
+    assert.ok(!keys.includes(leaked), `"${leaked}" must not be readable after an unsupported report`);
+  }
+  assert.deepEqual((await fleet(ctx))[0]?.probe?.tool_surface, { supported: false });
+
+  const back = await postProbe(ctx, id, token, report({ tool_surface: AUDIT_OPEN }));
+  assert.deepEqual(back.body.probe.tool_surface, AUDIT_OPEN);
+  assert.deepEqual((await fleet(ctx))[0]?.probe?.tool_surface, AUDIT_OPEN);
+});
+
+test('t1974 AT10 — a report with no tool_surface key is stored as unsupported', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const id = 'runner-t1974-at10';
+  const token = await pairedRunnerToken(ctx, id);
+
+  const first = await postProbe(ctx, id, token, report({ omitToolSurface: true }));
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual(first.body.probe.tool_surface, { supported: false });
+
+  await postProbe(ctx, id, token, report({ tool_surface: AUDIT_CLOSED }));
+  const replaced = await postProbe(ctx, id, token, report({ omitToolSurface: true }));
+  assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+  assert.deepEqual(replaced.body.probe.tool_surface, { supported: false }, 'a report is whole');
+  assert.deepEqual((await fleet(ctx))[0]?.probe?.tool_surface, { supported: false });
+});
+
+test('t1974 AT11 — GET /v1/runners returns the latest tool_surface beside mcp', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const id = 'runner-t1974-at11';
+  const token = await pairedRunnerToken(ctx, id);
+
+  await postProbe(ctx, id, token, report({ tool_surface: AUDIT_CLOSED }));
+  await postProbe(ctx, id, token, report({ tool_surface: AUDIT_OPEN }));
+
+  const [runner] = await fleet(ctx);
+  assert.deepEqual(runner?.probe?.tool_surface, AUDIT_OPEN);
+  assert.equal(runner?.probe?.mcp.supported, true, 'the mcp half is still beside it');
+});
+
+test('t1974 AT12 — a probe with a valid tool_surface serves a pending recheck; a refused one does not', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const id = 'runner-t1974-at12';
+  const token = await pairedRunnerToken(ctx, id);
+
+  await request(ctx, 'POST', `/v1/runners/${id}/rechecks`);
+  const refused = await postProbe(ctx, id, token, report({ tool_surface: { supported: 'maybe' } }));
+  assert.equal(refused.status, 400);
+  assert.notEqual(await pendingRecheck(ctx, id, token), null, 'a refused probe leaves it pending');
+
+  const served = await postProbe(ctx, id, token, report({ tool_surface: AUDIT_CLOSED }));
+  assert.equal(served.status, 200, JSON.stringify(served.body));
+  assert.equal(await pendingRecheck(ctx, id, token), null, 'the valid probe served it, in the same call');
+});
+
+test('t1974 AT13 — an older runner reads back unsupported; no probe is still null; the migration adds columns', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const token = await pairedRunnerToken(ctx, 'runner-t1974-at13-old');
+  await pairedRunnerToken(ctx, 'runner-t1974-at13-new');
+
+  await postProbe(ctx, 'runner-t1974-at13-old', token, report({ omitToolSurface: true }));
+
+  const runners = await fleet(ctx);
+  const old = runners.find((runner) => runner.id === 'runner-t1974-at13-old');
+  const fresh = runners.find((runner) => runner.id === 'runner-t1974-at13-new');
+  assert.deepEqual(old?.probe?.tool_surface, { supported: false });
+  assert.equal(fresh?.probe, null, 'a runner that never reported still answers probe: null');
+
+  const migration = readFileSync(path.join(import.meta.dirname, '..', T1974_ARTIFACTS.migration), 'utf8');
+  assert.match(migration, /ALTER TABLE runner_probe ADD COLUMN tool_surface_supported INTEGER NOT NULL DEFAULT 0/);
+  assert.match(migration, /ALTER TABLE runner_probe ADD COLUMN tool_surface TEXT/);
+  assert.doesNotMatch(migration, /DROP|RENAME|DELETE/i, 'additive only');
+});
+
+test('t1974 AT14 — each runner reads its own audit, with no cross-contamination', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const audits: Array<[string, ProbeToolSurface]> = [
+    ['runner-t1974-at14-a', AUDIT_CLOSED],
+    ['runner-t1974-at14-b', AUDIT_OPEN],
+    ['runner-t1974-at14-c', { supported: false }],
+  ];
+  for (const [id, audit] of audits) {
+    const token = await pairedRunnerToken(ctx, id);
+    const stored = await postProbe(ctx, id, token, report({ tool_surface: audit }));
+    assert.equal(stored.status, 200, JSON.stringify(stored.body));
+  }
+
+  const runners = await fleet(ctx);
+  for (const [id, audit] of audits) {
+    assert.deepEqual(runners.find((runner) => runner.id === id)?.probe?.tool_surface, audit, id);
+  }
+});
+
+test('t1974 AT15 — extra keys on an unsupported tool_surface are ignored and not stored', async (t) => {
+  requireArtifacts(...Object.values(T1974_ARTIFACTS));
+  const ctx = await startControlPlane(t);
+  const id = 'runner-t1974-at15';
+  const token = await pairedRunnerToken(ctx, id);
+
+  const stored = await postProbe(
+    ctx,
+    id,
+    token,
+    report({ tool_surface: { supported: false, closed: true, mechanism: 'x' } }),
+  );
+  assert.equal(stored.status, 200, JSON.stringify(stored.body));
+  assert.deepEqual(stored.body.probe.tool_surface, { supported: false });
+  assert.deepEqual((await fleet(ctx))[0]?.probe?.tool_surface, { supported: false });
 });

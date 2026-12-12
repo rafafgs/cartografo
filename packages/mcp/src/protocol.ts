@@ -34,7 +34,7 @@
 import { createInterface } from 'node:readline';
 
 import type { ApiClient } from './client.ts';
-import { TOOLS, describeFailure, findTool } from './tools.ts';
+import { TOOLS, ToolError, describeFailure, findTool, takesProject } from './tools.ts';
 
 /** Name this server announces. */
 export const SERVER_NAME = 'cartografo';
@@ -130,6 +130,33 @@ function toolResult(text: string, isError = false): Record<string, unknown> {
 }
 
 /**
+ * Refuses a call that left out `project_id` on an installation with several
+ * projects (t1961).
+ *
+ * The control plane reads an absent scope as project 1, which is right while
+ * there is one project and silently wrong for a job of project 5. So the
+ * omission is only allowed where it cannot mean two things. The refusal names
+ * every project as `id (name)` and the argument to pass, so the model's next
+ * call can be right.
+ *
+ * A failed read of the projects is thrown as it is, and so reaches the caller as
+ * the tool's usual failure line: it is never turned into a call that proceeds.
+ *
+ * @param client Client of the control plane.
+ * @param tool Name of the tool being called.
+ * @throws {ToolError} When the installation holds more than one project.
+ */
+async function requireProjectWhenSeveral(client: ApiClient, tool: string): Promise<void> {
+  const projects = await client.listProjects();
+  if (projects.length <= 1) return;
+  const named = projects.map((project) => `${String(project.id)} (${project.name})`).join(', ');
+  throw new ToolError(
+    `${tool} needs project_id: this control plane holds more than one project (${named}). ` +
+      'Call it again with project_id set to the one you mean.',
+  );
+}
+
+/**
  * Runs one tool call and turns whatever happens into a result.
  *
  * Never throws: a tool that refuses an argument, a control plane that is down,
@@ -139,9 +166,18 @@ function toolResult(text: string, isError = false): Record<string, unknown> {
  *
  * @param client Client of the control plane.
  * @param params The `tools/call` params, unvalidated.
+ * @param options `requireProject`: refuse a call that omits `project_id` when the
+ *   installation holds more than one project (t1961). The server's message
+ *   handler turns it on; it is off by default so that the unit tests of the
+ *   catalogue, which drive tools through a fake `fetch` that answers one route,
+ *   do not gain a `GET /v1/projects` they never asked for.
  * @returns The result object to put in the response.
  */
-export async function callTool(client: ApiClient, params: unknown): Promise<Record<string, unknown>> {
+export async function callTool(
+  client: ApiClient,
+  params: unknown,
+  options: { requireProject?: boolean } = {},
+): Promise<Record<string, unknown>> {
   const asked = (params ?? {}) as { name?: unknown; arguments?: unknown };
   const name = typeof asked.name === 'string' ? asked.name : '';
   const tool = findTool(name);
@@ -158,6 +194,13 @@ export async function callTool(client: ApiClient, params: unknown): Promise<Reco
       : {};
 
   try {
+    if (
+      options.requireProject === true &&
+      takesProject(tool) &&
+      (args.project_id === undefined || args.project_id === null)
+    ) {
+      await requireProjectWhenSeveral(client, name);
+    }
     const answer = await tool.run(client, args);
     return toolResult(JSON.stringify(answer, null, 2));
   } catch (error) {
@@ -222,7 +265,7 @@ export async function handleMessage(message: unknown, client: ApiClient): Promis
         return isNotification ? null : ok(answerTo, { tools: publishedTools() });
 
       case 'tools/call':
-        return isNotification ? null : ok(answerTo, await callTool(client, params));
+        return isNotification ? null : ok(answerTo, await callTool(client, params, { requireProject: true }));
 
       default:
         return isNotification ? null : fail(answerTo, METHOD_NOT_FOUND, `unknown method: ${method}`);

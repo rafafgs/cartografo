@@ -14,11 +14,74 @@
  * `copilot help environment` / `permissions` / `providers`, and real headless
  * runs against a local stub provider (BYOK) — the credential-free path, since a
  * run against GitHub's own routing is refused on the founder's account.
+ *
+ * ## The closed MCP surface (t1972, factory issue #106)
+ *
+ * A session gets the MCP servers its spec lists and nothing else. `--disable-builtin-mcps`
+ * removes only the CLI's own pair (`github-mcp-server`, `githubiq`); everything
+ * else the machine attaches by itself reached the session. MEASURED on
+ * `@github/copilot@1.0.95`, 2026-12-12, macOS (`npx -y @github/copilot@1.0.95`,
+ * a throwaway `COPILOT_HOME` and a loopback stub provider, the observation being
+ * the `session.mcp_servers_loaded` frame of `--output-format json`; the full
+ * table is `docs/research/t1972-copilot-mcp-closure-measurements.md`, and the
+ * rows that decide this design were RE-RUN while implementing):
+ *
+ * | run                                                          | attached besides the built-in three     |
+ * |--------------------------------------------------------------|-----------------------------------------|
+ * | operator home (user server, trusted workdir, plugin), offline | `usersrv`, `wsserver` (workspace), `plugsrv` (plugin) |
+ * | empty home, offline                                          | nothing                                 |
+ * | empty home + `--additional-mcp-config @<file>`               | exactly the listed server               |
+ * | trusted home + `--additional-mcp-config`                     | the listed server AND `usersrv`         |
+ * | empty home + `COPILOT_ALLOW_ALL=true`                        | `wsserver`: the variable trusts the workdir |
+ *
+ * Candidates, and why each was kept or rejected:
+ *
+ * - **A fresh `COPILOT_HOME` per session — KEPT.** It removes the user file, the
+ *   installed plugins (`$COPILOT_HOME/installed-plugins`) and the home's trust
+ *   list (`config.json`'s `trustedFolders`, which is what lets a workspace
+ *   `.mcp.json` attach). The closing mechanism is therefore an ENVIRONMENT
+ *   variable and the argv of a spec with no server does not move.
+ * - **`--additional-mcp-config @<abs path>` — KEPT, for the listed servers only.**
+ *   It AUGMENTS, it does not close (row 4), so alone it is no fix. It takes inline
+ *   JSON or `@<path>`; the path form keeps a server's `env` and `headers`
+ *   (credentials) off the argv, which `ps` shows.
+ * - **`--disable-mcp-server <name>` — REJECTED.** It needs the names, and
+ *   `copilot mcp list --json` does not list a workspace server at all, so a
+ *   per-name denylist cannot be complete.
+ * - **Copying the operator's `config.json` into the home — REJECTED.** It would
+ *   copy `trustedFolders` and re-open the workspace.
+ * - **`COPILOT_ALLOW_ALL` — already stripped** ({@link FORBIDDEN_VARIABLES}) and
+ *   stripped AGAIN by {@link withSessionHome}, after any environment builder.
+ * - `trustedFolders` in `settings.json` did nothing, and a `.github/mcp.json`
+ *   server never appeared on this version, trusted or not.
+ *
+ * **The host-policy mask.** On an account whose organization disables
+ * third-party servers, EVERY session says `Third-party MCP servers are disabled
+ * by your organization's Copilot policy` and names a user server `blocked by
+ * policy`, even with an empty home: the policy comes from the account. Such a
+ * host cannot tell closed from open. `COPILOT_OFFLINE=true` (which needs a local
+ * provider) skips it, which is what the real-system test sets and why it runs a
+ * bare-CLI control first and skips when the control cannot show the leak.
+ *
+ * **Cost of a fresh home:** about 0.4 to 1.2 MB of state per session
+ * (`config.json`, `installed-plugins/`, `logs/`, `session-state/`,
+ * `session-store.db*`), removed when the session ends. A login the CLI keeps in
+ * a file under `~/.copilot` is NOT visible from the fresh home (an environment
+ * token and BYOK are; the platform credential store is not part of the home).
+ * Skills, agents and hooks were not measured, and the audit says so.
  */
+
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { resolveCapabilityPin } from './capability.ts';
 import { resolveCopilotPermissions } from './copilot-permission-policy.ts';
-import { composeSingleArgument, type SessionSpec } from './types.ts';
+import {
+  SessionStartError,
+  composeSingleArgument,
+  type McpServerConnection,
+  type SessionSpec,
+} from './types.ts';
 
 /** The headless binary. Headless is a FLAG here (`-p`), not a subcommand. */
 export const COPILOT_BINARY = 'copilot';
@@ -92,24 +155,110 @@ export interface EngineCommand {
    * not fit in the argv. Absent means stdin stays closed (invariant 6).
    */
   readonly stdin?: string;
+  /**
+   * The servers the session lists, as the JSON file the CLI reads, relative to
+   * the session home (t1972). The adapter writes it, 0600, before the spawn; it
+   * is removed with the whole home. Absent for an empty list.
+   */
   readonly mcpConfigFile?: { readonly relativePath: string; readonly content: string };
 }
 
+/** Prefix of every session home directory, under the temp root (t1972). */
 export const COPILOT_SESSION_HOME_PREFIX = 'cartografo-copilot-';
+
+/** The listed servers' file, inside the session home. */
 export const MCP_CONFIG_FILE_NAME = 'session-mcp.json';
+
+/** The flag that ADDS servers to the ones the home already holds. */
 export const ADDITIONAL_MCP_CONFIG_FLAG = '--additional-mcp-config';
+
+/**
+ * Prefix of the refusal of a server list with a repeated or blank name.
+ *
+ * The identical literal `command.ts` exports, REDECLARED rather than imported,
+ * the way `PERMISSION_REFUSAL_PREFIX` is per adapter: it is part of each
+ * adapter's own contract with its callers.
+ */
 export const MCP_SERVERS_INVALID_PREFIX = 'mcp servers invalid: ';
 
-export function sessionHomePath(_engineRef: string, _root?: string): string {
-  throw new Error('not implemented');
+/**
+ * The directory one session runs the CLI's configuration in: pure, so the same
+ * ref and root always name the same path.
+ */
+export function sessionHomePath(engineRef: string, root: string = tmpdir()): string {
+  return join(root, `${COPILOT_SESSION_HOME_PREFIX}${engineRef}`);
 }
 
-export function withSessionHome(_environment: NodeJS.ProcessEnv, _home: string): NodeJS.ProcessEnv {
-  throw new Error('not implemented');
+/**
+ * The environment with the CLI pointed at the session home, and the variable
+ * that trusts a working directory removed again.
+ *
+ * Applied AFTER whatever builder produced the environment, so neither an
+ * override, the base environment nor a custom builder can steer the CLI back at
+ * an operator's home. A copy: the argument is never mutated.
+ */
+export function withSessionHome(environment: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
+  const copy: NodeJS.ProcessEnv = { ...environment, COPILOT_HOME: home };
+  delete copy.COPILOT_ALLOW_ALL;
+  return copy;
 }
 
-export function assertValidMcpServerNames(_servers: NonNullable<SessionSpec['mcpServers']>): void {
-  throw new Error('not implemented');
+/**
+ * Refuses a server list with a repeated or blank name.
+ *
+ * Refused, never repaired: a JSON object holding a repeated name would keep one
+ * entry and drop the other without a word. The message names the offending name
+ * and nothing else — no command, url, env or header value — because it reaches
+ * an operator's screen.
+ *
+ * @throws {SessionStartError} Starting {@link MCP_SERVERS_INVALID_PREFIX}.
+ */
+export function assertValidMcpServerNames(servers: NonNullable<SessionSpec['mcpServers']>): void {
+  const seen = new Set<string>();
+  for (const { name } of servers) {
+    if (name.trim() === '') {
+      throw new SessionStartError(`${MCP_SERVERS_INVALID_PREFIX}a server has a blank name`);
+    }
+    if (seen.has(name)) {
+      throw new SessionStartError(
+        `${MCP_SERVERS_INVALID_PREFIX}the name ${JSON.stringify(name)} is listed more than once`,
+      );
+    }
+    seen.add(name);
+  }
+}
+
+/** One server as `copilot mcp add` writes it; empty env or headers are left out. */
+function mcpEntry(connection: McpServerConnection): Record<string, unknown> {
+  if (connection.transport === 'stdio') {
+    return {
+      type: 'local',
+      command: connection.command,
+      args: [...connection.args],
+      ...(Object.keys(connection.env).length === 0 ? {} : { env: { ...connection.env } }),
+      tools: ['*'],
+    };
+  }
+  return {
+    type: 'http',
+    url: connection.url,
+    ...(connection.headers === undefined || Object.keys(connection.headers).length === 0
+      ? {}
+      : { headers: { ...connection.headers } }),
+    tools: ['*'],
+  };
+}
+
+/**
+ * The file's content, assembled entry by entry instead of through an object
+ * literal, which would reorder a name that looks like an integer and would turn
+ * `__proto__` into a prototype instead of a key. The names are already valid.
+ */
+function renderMcpConfig(servers: NonNullable<SessionSpec['mcpServers']>): string {
+  const entries = servers.map(
+    ({ name, connection }) => `${JSON.stringify(name)}:${JSON.stringify(mcpEntry(connection))}`,
+  );
+  return `{"mcpServers":{${entries.join(',')}}}`;
 }
 
 /**
@@ -136,7 +285,8 @@ const FORBIDDEN_VARIABLES = ['COPILOT_ALLOW_ALL', 'CARTOGRAFO_TOKEN'] as const;
  * copilot -p <composed> --output-format json --allow-all-tools --disable-builtin-mcps
  *         --no-custom-instructions --no-ask-user
  *         --log-level none -C <workingDir> --session-id <engineRef>
- *         [--model <m>] [permission flags]
+ *         [--model <m>] [--additional-mcp-config @<session home>/session-mcp.json]
+ *         [permission flags]
  * ```
  *
  * - **`-p <text>`** — "Execute a prompt in non-interactive mode (exits after
@@ -174,6 +324,12 @@ const FORBIDDEN_VARIABLES = ['COPILOT_ALLOW_ALL', 'CARTOGRAFO_TOKEN'] as const;
  *   `-p` it would be ignored — the two halves are one move. The kit's C11
  *   certifies that some channel off the argv exists.
  *
+ * - **`--additional-mcp-config @<file>`** (t1972) — only for a non-empty
+ *   `spec.mcpServers`, with the file described by `EngineCommand.mcpConfigFile`.
+ *   It does not close the surface by itself (see the header): the session home
+ *   the adapter points `COPILOT_HOME` at does. An absent, `undefined` or empty
+ *   list leaves the argv byte-identical to what it was before the field.
+ *
  * The permission flags come last and are spelled by
  * `copilot-permission-policy.ts`, resolved HERE a second time on the same spec
  * the adapter already asked about, so this function's argv depends on nothing
@@ -186,22 +342,38 @@ const FORBIDDEN_VARIABLES = ['COPILOT_ALLOW_ALL', 'CARTOGRAFO_TOKEN'] as const;
  *   `COPILOT_MODEL_<LEVEL>` for a capability).
  * @param platform The platform whose command-line ceiling applies. Default
  *   `process.platform`.
+ * @param sessionHomeRoot Where the adapter creates the session home, so the
+ *   `@path` value is the one it will write to. Default `os.tmpdir()`.
+ * @throws {SessionStartError} For a repeated or blank server name.
  */
 export function buildCommand(
   spec: SessionSpec,
   engineRef: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
-  _sessionHomeRoot?: string,
+  sessionHomeRoot: string = tmpdir(),
 ): EngineCommand {
   const model = resolveModel(spec, env);
-  const { permissionArgs } = resolveCopilotPermissions(spec.permissions);
+  const servers = spec.mcpServers ?? [];
+  assertValidMcpServerNames(servers);
+  const { permissionArgs } = resolveCopilotPermissions(spec.permissions, servers);
   const composed = composeSingleArgument(spec);
   const inline =
     Buffer.byteLength(spec.instructions, 'utf8') + Buffer.byteLength(spec.prompt, 'utf8') <
     argvInlineLimitBytes(platform);
 
   const prompt = !inline ? [] : composed.startsWith('-') ? [`-p=${composed}`] : ['-p', composed];
+
+  // ONE value, `@<absolute path>`: a server's env and headers are credentials,
+  // and an argv is readable through `ps`. A list of 200 servers is as long here
+  // as a list of one.
+  const mcpArgs =
+    servers.length === 0
+      ? []
+      : [
+          ADDITIONAL_MCP_CONFIG_FLAG,
+          `@${join(sessionHomePath(engineRef, sessionHomeRoot), MCP_CONFIG_FILE_NAME)}`,
+        ];
 
   const args = [
     ...prompt,
@@ -218,10 +390,18 @@ export function buildCommand(
     '--session-id',
     engineRef,
     ...(model === undefined ? [] : ['--model', model]),
+    ...mcpArgs,
     ...permissionArgs,
   ];
 
-  return inline ? { command: COPILOT_BINARY, args } : { command: COPILOT_BINARY, args, stdin: composed };
+  return {
+    command: COPILOT_BINARY,
+    args,
+    ...(inline ? {} : { stdin: composed }),
+    ...(servers.length === 0
+      ? {}
+      : { mcpConfigFile: { relativePath: MCP_CONFIG_FILE_NAME, content: renderMcpConfig(servers) } }),
+  };
 }
 
 /**

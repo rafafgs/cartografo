@@ -1378,11 +1378,37 @@ server". The preflight's fix for a missing cartografo server is
 `copilot mcp add cartografo -- <entrypoint>`, with the two `export` lines the
 Codex one has.
 
-**Nothing is passed into the session.** `SessionSpec` has no MCP field and the
-interface is frozen; the runner itself calls a node's declared server through
-those two adapter methods (`resolve-external-inputs.ts`, `write-external-outputs.ts`).
-No `--additional-mcp-config`, no file written by the adapter. The listing carries
-no reason for an omission: `McpServerRef` is `{name}` by design.
+**A session gets a closed list (t1972).** The two methods above read the
+operator's own configuration, for the runner's own calls; none of it reaches a
+session. A session attaches exactly the servers `SessionSpec.mcpServers` lists
+(none when absent) and nothing the machine would attach by itself. Measured on
+`1.0.95` (2026-12-12, `session.mcp_servers_loaded` frame): with
+`--disable-builtin-mcps` and nothing else, the user server in
+`$COPILOT_HOME/mcp-config.json`, a workspace `.mcp.json` server (only when the
+working directory is trusted: `COPILOT_ALLOW_ALL=true`, or `trustedFolders` in the
+home's `config.json`) and a plugin's server (installed under
+`$COPILOT_HOME/installed-plugins`) all attach. `--additional-mcp-config`
+**augments, it does not close**, and `--disable-mcp-server <name>` needs names that
+`mcp list` cannot give completely (it omits workspace servers). What closes is the
+home: every session runs with `COPILOT_HOME` set to its own empty 0700 directory,
+`<tmpdir>/cartografo-copilot-<engineRef>`, and `COPILOT_ALLOW_ALL` removed, after
+any override or custom environment builder; nothing of the operator's home is
+copied in (copying `config.json` would copy `trustedFolders`). The listed servers
+are written as `{"mcpServers": {...}}` (`{"type": "local", "command", "args",
+"env", "tools": ["*"]}` or `{"type": "http", "url", "headers", "tools": ["*"]}`)
+to `session-mcp.json` in that home, 0600, and the argv carries only
+`--additional-mcp-config @<that path>`: a server's `env` and `headers` are
+credentials and never reach the argv. The directory is removed on the one
+`onFinished` funnel, before the caller hears of the end. A repeated or blank name
+is refused (`mcp servers invalid: `), a remote server under a closed network is a
+permission refusal naming the server and never the url, and an unusable temp root
+is `session home unavailable: <dir> (<errno>)`, all before any spawn. The cost is
+about 0.4 to 1.2 MB of state per live session, and a login the CLI keeps in a file
+under `~/.copilot` is not visible from the fresh home (an environment token and
+BYOK are). An account whose organization disables third-party servers hides them
+whatever the home holds; the real-system test therefore sets `COPILOT_OFFLINE=true`
+and runs a bare-CLI control first. Raw measurements:
+`docs/research/t1972-copilot-mcp-closure-measurements.md`.
 
 ### The model catalog
 
@@ -2036,10 +2062,14 @@ and the kit's C2, which verifies it by what the process received.
       also the built-in `Skill` tool, so it is deliberately not used. The audit
       does not check that the installed `claude` knows the flag; one that does not
       fails like any bad flag, on its own message.
-    - **codex, copilot and shell ignore `mcpServers`** and do not gain the audit
-      method. That is safe only because nothing populates the field (dispatch is
-      not touched); the ticket for the first populator must close that gap
-      before it lands.
+    - **codex and shell ignore `mcpServers`** and do not gain the audit method.
+      That is safe only because nothing populates the field (dispatch is not
+      touched); the ticket for the first populator must close that gap before it
+      lands. **copilot no longer ignores it (t1972):** it closes its surface with
+      an empty per-session `COPILOT_HOME` plus `--additional-mcp-config`, and its
+      audit answers `closed: true`, `closedBy: ['COPILOT_HOME',
+      '--disable-builtin-mcps']` and `notClosed: ['skills', 'agents', 'hooks']`
+      (the kinds only MCP servers were measured for).
 
 **Rejected — a richer `SessionStatus`.** Codex and Claude Code both have
 quota/limit states of their own (the `Reconnecting... n/5` above is one of them).

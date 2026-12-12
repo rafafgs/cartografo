@@ -324,7 +324,7 @@ test('AT13 — the audit is the static claim of the ticket, with fresh arrays', 
   assert.deepEqual(second.outside, []);
 });
 
-test('AT14 — only the claude-code adapter has the audit; absence is not a closed surface', () => {
+test('AT14 — only claude-code and codex have the audit; absence is not a closed surface', () => {
   const adapters: EngineAdapter[] = [
     new ClaudeCodeAdapter(),
     new CodexAdapter(),
@@ -333,7 +333,8 @@ test('AT14 — only the claude-code adapter has the audit; absence is not a clos
   ];
   assert.deepEqual(
     adapters.map((adapter) => typeof adapter.auditToolSurface === 'function'),
-    [true, false, false, false],
+    // codex gained it in t1971; copilot and shell still ignore `mcpServers`.
+    [true, true, false, false],
   );
 });
 

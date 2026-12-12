@@ -701,7 +701,8 @@ test('t1974 AT13 — an older runner reads back unsupported; no probe is still n
   const migration = readFileSync(path.join(import.meta.dirname, '..', T1974_ARTIFACTS.migration), 'utf8');
   assert.match(migration, /ALTER TABLE runner_probe ADD COLUMN tool_surface_supported INTEGER NOT NULL DEFAULT 0/);
   assert.match(migration, /ALTER TABLE runner_probe ADD COLUMN tool_surface TEXT/);
-  assert.doesNotMatch(migration, /DROP|RENAME|DELETE/i, 'additive only');
+  const statements = migration.split('\n').filter((line) => !line.startsWith('--')).join('\n');
+  assert.doesNotMatch(statements, /DROP|RENAME|DELETE/i, 'additive only');
 });
 
 test('t1974 AT14 — each runner reads its own audit, with no cross-contamination', async (t) => {

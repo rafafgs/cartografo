@@ -267,10 +267,12 @@ test(
       // what a runner declares it serves.
       // ...and t1716 with `0041_job_block_code.sql` — the two nullable columns
       // for what kind of block a job carries and what explains it.
+      // ...and t1974 with `0042_runner_tool_surface.sql` — the column pair that
+      // carries a runner's tool-surface audit on its probe.
       assert.equal(
         first.readiness.migrationsApplied,
-        41,
-        'a brand-new database applies the forty-one migrations the package ships',
+        42,
+        'a brand-new database applies the forty-two migrations the package ships',
       );
       assert.equal(typeof first.readiness.url, 'string');
       assert.equal(

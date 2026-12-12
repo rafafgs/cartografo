@@ -263,6 +263,26 @@ export interface EngineCatalog {
  * API's data format. Importing the control plane's type would pierce the very
  * boundary this module exists to hold.
  */
+/**
+ * The adapter's tool-surface audit, in the wire's spelling (t1974).
+ *
+ * `{ supported: false }` means UNKNOWN — no `auditToolSurface()`, a call that
+ * threw, or an older runner — and is never to be read as closed. The audit is a
+ * static claim about the adapter's mechanism, not a measurement of the
+ * installed CLI, and `not_closed` is as much of the claim as `closed`.
+ */
+export type ProbeToolSurface =
+  | { supported: false }
+  | {
+      supported: true;
+      closed: boolean;
+      mechanism: string;
+      closed_by: string[];
+      outside: Array<{ name: string }>;
+      not_closed: string[];
+      reason: string | null;
+    };
+
 export interface ProbeReport {
   cli: { available: boolean; version: string | null; authenticated: boolean };
   /**
@@ -282,6 +302,8 @@ export interface ProbeReport {
         origin: 'cli' | 'file';
         resolved_at: string | null;
       };
+  /** What the adapter says about the tool surface its sessions get. */
+  tool_surface: ProbeToolSurface;
   workspace: {
     working_dir: string;
     working_dir_resolved: string;

@@ -82,6 +82,7 @@ const SUBJECTS: Subject[] = [
       'exec',
       '--json',
       '--skip-git-repo-check',
+      '--ignore-user-config',
       '-C',
       '/tmp/wt',
       '--',

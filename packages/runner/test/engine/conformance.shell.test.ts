@@ -24,8 +24,9 @@
  *   and file paths, and dodging it is a ticket of its own.
  *
  * The kit reports both as skipped WITH the reason, so a reader of the test output
- * sees nine cases and two written-down exemptions, instead of nine cases and a
- * silence.
+ * sees ten cases and two written-down exemptions, instead of ten cases and a
+ * silence. The twelfth, C12 (closed tool surface), runs with the kit's one stated
+ * `noModelSession` reason: this engine has no model session to close a surface of.
  */
 
 import assert from 'node:assert/strict';
@@ -63,6 +64,10 @@ runConformanceKit(
     }),
   FAKE_ENGINE,
   {
+    // C12 cannot be skipped. This engine's honest answer to it is the one stated
+    // reason the kit accepts for an empty `closedBy` (AT10 pins the audit).
+    noModelSession:
+      'the shell engine runs the declared command and no model session, so it attaches no tool and no MCP client',
     skip: {
       C2:
         'the instructions of a shell node are documentation, never the thing that runs — ' +
@@ -291,4 +296,30 @@ test('a spec with no command block refuses the session before any process exists
   );
 
   assert.deepEqual(ending.lines, [], 'a session that never opened reports nothing');
+});
+
+test('AT10 — the shell adapter answers the audit: closed, no model session, nothing to evidence', async () => {
+  const adapter = new ShellAdapter();
+  const first = await adapter.auditToolSurface();
+  assert.ok(first.mechanism.trim().length > 0);
+  assert.deepEqual(first, {
+    engine: 'shell',
+    closed: true,
+    mechanism: first.mechanism,
+    closedBy: [],
+    outside: [],
+    notClosed: ['the declared command itself'],
+    reason: null,
+  });
+
+  (first.closedBy as string[]).push('x');
+  (first.notClosed as string[]).length = 0;
+  (first.outside as unknown[]).push({ name: 'x' });
+  const second = await adapter.auditToolSurface();
+  assert.notEqual(second.closedBy, first.closedBy);
+  assert.notEqual(second.notClosed, first.notClosed);
+  assert.notEqual(second.outside, first.outside);
+  assert.deepEqual(second.closedBy, []);
+  assert.deepEqual(second.notClosed, ['the declared command itself']);
+  assert.deepEqual(second.outside, []);
 });

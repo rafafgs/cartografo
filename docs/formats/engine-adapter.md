@@ -341,6 +341,24 @@ export interface SessionSpec {
     readonly argv: readonly string[];
     readonly envAllowlist?: readonly string[];
   };
+
+  /**
+   * The MCP servers this session is allowed to reach, by name (growth item 18).
+   *
+   * A closed list: absent or empty means NO server, and an engine that can
+   * close its surface does so, so that nothing the machine attaches by itself
+   * (account connectors, user, project or plugin servers) reaches the session
+   * unless the product decided so. Names are unique and non-blank. The
+   * connection is `McpServerConnection` (defined below, the resolution half of item 12): stdio
+   * `{ command, args, env }` or http `{ url, headers? }`.
+   *
+   * Only the `claude-code` adapter reads it; the others ignore it, which is
+   * safe only while nothing populates it.
+   */
+  readonly mcpServers?: readonly {
+    readonly name: string;
+    readonly connection: McpServerConnection;
+  }[];
 }
 ```
 
@@ -849,6 +867,46 @@ export interface McpDiscovery {
   readonly resolvedAt: string;
 }
 
+/**
+ * How to REACH one MCP server (item 12's resolution half). A union, because a
+ * stdio server has no `url` and an http one has no `command`. The `env` and the
+ * `headers` are credentials: they are handed to the transport and go no further.
+ */
+export type McpServerConnection =
+  | {
+      readonly transport: "stdio";
+      readonly command: string;
+      readonly args: readonly string[];
+      readonly env: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly transport: "http";
+      readonly url: string;
+      readonly headers?: Readonly<Record<string, string>>;
+    };
+
+/**
+ * What an engine says about the MCP surface of the sessions it opens (growth
+ * item 18). A STATIC claim about the mechanism: nothing here spawns a process,
+ * reads a file or checks the installed CLI. `notClosed` is as much of the claim
+ * as `closed`: what the mechanism was measured NOT to remove is named.
+ */
+export interface ToolSurfaceAudit {
+  readonly engine: string;
+  /** Every session this adapter opens starts with a closed MCP list. */
+  readonly closed: boolean;
+  /** How, in words; non-empty. */
+  readonly mechanism: string;
+  /** The engine's own switches that close it. */
+  readonly closedBy: readonly string[];
+  /** Servers known to be outside the closure; empty when `closed`. */
+  readonly outside: readonly McpServerRef[];
+  /** Kinds of surface the mechanism does NOT remove. */
+  readonly notClosed: readonly string[];
+  /** Why it is not closed; `null` when it is. */
+  readonly reason: string | null;
+}
+
 export interface EngineAdapter {
   /** A stable identifier, persisted on the session's row. */
   readonly engineName: string;
@@ -923,6 +981,19 @@ export interface EngineAdapter {
    * nothing here calls one.
    */
   discoverMcpServers?(): Promise<McpDiscovery>;
+
+  /**
+   * Whether every session this engine opens starts with a closed MCP surface,
+   * and what that does not cover (growth item 18).
+   *
+   * Optional in the METHOD, for the reason item 12 gave. The guard is not
+   * optional for whoever consumes it: an adapter without this method is NOT an
+   * engine with a closed surface, and absence must be reported as "not
+   * implemented for this engine" — neither `closed: true` nor `closed: false`.
+   *
+   * Static: no spawn, no file read.
+   */
+  auditToolSurface?(): Promise<ToolSurfaceAudit>;
 }
 ```
 
@@ -1912,6 +1983,63 @@ and the kit's C2, which verifies it by what the process received.
 
     Also in this change, additive: the Claude Code catalogue gained
     `claude-sonnet-5-5` and `claude-opus-5-5`; the list stays advisory and ages.
+
+18. **A session gets only the MCP servers its spec lists** (2026-12-12; factory
+    issue #106, t1970). `SessionSpec` gained the optional `mcpServers`, the
+    exported `ToolSurfaceAudit` type was added, and `EngineAdapter` gained the
+    optional `auditToolSurface?()`: the eighteenth growth, additive, and the
+    method is optional for the reason item 12 gave.
+
+    **The problem was measured.** On `claude 2.1.341` (headless `-p`, the
+    stream-json `init` record, a working directory outside any repository) a
+    session received 110 tools, 82 of them MCP: the account's Gmail, Drive,
+    Sheets and Docs connectors plus the operator's user-scope server. Nothing in
+    the argv limited them, because `--disallowedTools` names built-in tools.
+
+    - **The fix is two flags on every session**: `--mcp-config <value>
+      --strict-mcp-config`. With an empty config the same session has 25 tools,
+      none of them MCP, and an empty `mcp_servers`; this also holds with a
+      project `.mcp.json` in the working directory and with a `--plugin-dir`
+      plugin that ships its own. With one stdio server in the config, exactly
+      that server is attached.
+    - **Ordering.** `--mcp-config <configs...>` is variadic, like
+      `--disallowedTools`. It is assembled after `--effort`/`--model`/`--resume`
+      with exactly one value, and `--strict-mcp-config` follows at once and
+      closes it, before the denied list (or, with none, before the system
+      prompt). `--add-dir` is still never assembled.
+    - **An empty or absent list is the literal `{"mcpServers":{}}`**, and absent
+      and `[]` give a byte-identical argv.
+    - **A non-empty list never travels on the argv.** A server's `env` and an
+      http server's `headers` are credentials, and an argv is readable through
+      `ps`. The JSON goes in `.cartografo-mcp-config.json` under
+      `spec.workingDir` (a new optional `EngineCommand.mcpConfigFile`; the
+      existing `ephemeralFile` keeps meaning the system prompt), written 0600 and
+      then chmodded, and removed on every path where the system-prompt file is
+      removed, each file independently. The argv carries the relative path. The
+      session can read that file, as it can read the system-prompt file; moving
+      it outside the working directory is a separate decision.
+    - **Entries** are `{"type":"stdio","command","args"}` plus `"env"` only when
+      non-empty, or `{"type":"http","url"}` plus `"headers"` only when non-empty,
+      in listed order.
+    - **Refusals, before the spawn.** A repeated or blank `name` fails
+      `buildCommand` with a `SessionStartError` starting `mcp servers invalid: `
+      that names the name and no value. A remote (http) server under
+      `permissions.network.allowed === false` is a permission refusal
+      (`permission policy unsupported: `, naming the servers and never a url): the
+      denied list cannot close a connection the engine opens itself. Stdio
+      servers pass, and the refusal adds up with the other axes'.
+    - **The audit is a static claim**, no probe: `claude-code` answers
+      `closed: true`, `closedBy: ['--strict-mcp-config']` and
+      `notClosed: ['skills', 'slash commands', 'plugins', 'agents']`. The last
+      list is measured, not hoped: 40 skills, 76 slash commands, 11 plugins and 6
+      agents stayed. `--disable-slash-commands` would remove the first two but
+      also the built-in `Skill` tool, so it is deliberately not used. The audit
+      does not check that the installed `claude` knows the flag; one that does not
+      fails like any bad flag, on its own message.
+    - **codex, copilot and shell ignore `mcpServers`** and do not gain the audit
+      method. That is safe only because nothing populates the field (dispatch is
+      not touched); the ticket for the first populator must close that gap
+      before it lands.
 
 **Rejected — a richer `SessionStatus`.** Codex and Claude Code both have
 quota/limit states of their own (the `Reconnecting... n/5` above is one of them).

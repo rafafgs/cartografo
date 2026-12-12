@@ -14,7 +14,12 @@
 
 import { resolveCapabilityPin } from './capability.ts';
 import { resolvePermissions } from './permission-policy.ts';
-import { composeWithSystemPromptFlag, type SessionSpec } from './types.ts';
+import {
+  SessionStartError,
+  composeWithSystemPromptFlag,
+  type McpServerConnection,
+  type SessionSpec,
+} from './types.ts';
 
 /** The headless binary. */
 export const CLAUDE_BINARY = 'claude';
@@ -253,6 +258,66 @@ export interface EngineCommand {
   readonly mcpConfigFile?: { readonly relativePath: string; readonly content: string };
 }
 
+/** Prefix of the refusal of a server list with a repeated or blank name (t1970). */
+export const MCP_SERVERS_INVALID_PREFIX = 'mcp servers invalid: ';
+
+/** The value of `--mcp-config` for a session that lists no server. */
+const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
+
+/**
+ * Checks the names of the listed servers and renders them as the JSON the CLI
+ * reads, or `null` for an empty list.
+ *
+ * Refused, never repaired: a JSON object holding a repeated name would keep one
+ * entry and drop the other without a word. The message names the offending name
+ * and nothing else — no command, url, env or header value — because it reaches
+ * an operator's screen.
+ *
+ * The JSON is assembled entry by entry instead of through an object literal,
+ * which would reorder a name that looks like an integer and would turn
+ * `__proto__` into a prototype instead of a key.
+ */
+function renderMcpConfig(servers: NonNullable<SessionSpec['mcpServers']>): string | null {
+  if (servers.length === 0) return null;
+
+  const seen = new Set<string>();
+  for (const { name } of servers) {
+    if (name.trim() === '') {
+      throw new SessionStartError(`${MCP_SERVERS_INVALID_PREFIX}a server has a blank name`);
+    }
+    if (seen.has(name)) {
+      throw new SessionStartError(
+        `${MCP_SERVERS_INVALID_PREFIX}the name ${JSON.stringify(name)} is listed more than once`,
+      );
+    }
+    seen.add(name);
+  }
+
+  const entries = servers.map(
+    ({ name, connection }) => `${JSON.stringify(name)}:${JSON.stringify(mcpEntry(connection))}`,
+  );
+  return `{"mcpServers":{${entries.join(',')}}}`;
+}
+
+/** One server as the CLI's `--mcp-config` spells it; empty env or headers are left out. */
+function mcpEntry(connection: McpServerConnection): Record<string, unknown> {
+  if (connection.transport === 'stdio') {
+    return {
+      type: 'stdio',
+      command: connection.command,
+      args: [...connection.args],
+      ...(Object.keys(connection.env).length === 0 ? {} : { env: { ...connection.env } }),
+    };
+  }
+  return {
+    type: 'http',
+    url: connection.url,
+    ...(connection.headers === undefined || Object.keys(connection.headers).length === 0
+      ? {}
+      : { headers: { ...connection.headers } }),
+  };
+}
+
 /** The permission mode in force: the environment variable, or the default. */
 export function resolvePermissionMode(env: NodeJS.ProcessEnv = process.env): string {
   const declared = env[PERMISSION_MODE_VARIABLE]?.trim();
@@ -340,6 +405,12 @@ export function resolveModel(
  * - **`--add-dir` is never assembled, on any path** (invariant 7). An extra
  *   directory hands back, in one flag, the write scope the policy just closed.
  *
+ * **`--mcp-config <value> --strict-mcp-config` (t1970)** are assembled on every
+ * session, after `--effort` and before the denied list. `--mcp-config` is
+ * variadic as well, so it is given exactly one value and the strict flag
+ * follows it at once. Without the pair the engine attaches whatever the
+ * account, the user settings, the project's `.mcp.json` and the plugins bring.
+ *
  * `--resume` (t173) and `--model` (t166) obey the same ordering discipline, for
  * the same reason read from the other end: both go BEFORE the denied list and
  * before the system-prompt trailer, because both of those swallow what follows
@@ -366,6 +437,7 @@ export function buildCommand(
   platform: NodeJS.Platform = process.platform,
 ): EngineCommand {
   const { deniedTools } = resolvePermissions(spec.permissions);
+  const mcpConfig = renderMcpConfig(spec.mcpServers ?? []);
   const { model, effort } = resolveModelAndEffort(spec, env);
   // The document's own function, on both branches: rewriting the triple here
   // would satisfy the same assertions while quietly forking the format.
@@ -390,6 +462,13 @@ export function buildCommand(
     // Only a capability brings an effort, and it goes right after the model it
     // belongs to — before the denied list for the same reason the model does.
     ...(effort === undefined ? [] : [EFFORT_FLAG, effort]),
+    // The MCP surface is ALWAYS closed (t1970): the config is the only source
+    // of servers, and an empty one is the literal below. A non-empty list is a
+    // path, never the content. Exactly one value, then the strict flag, which
+    // closes this variadic before the denied list can be swallowed by it.
+    MCP_CONFIG_FLAG,
+    mcpConfig === null ? EMPTY_MCP_CONFIG : MCP_CONFIG_FILE_NAME,
+    STRICT_MCP_CONFIG_FLAG,
     // Absent policy, absent flag: a session that declared nothing produces
     // exactly the argv it produced before this field existed.
     ...(deniedTools.length === 0 ? [] : [DISALLOWED_TOOLS_FLAG, ...deniedTools]),
@@ -406,13 +485,17 @@ export function buildCommand(
         [SYSTEM_PROMPT_FILE_FLAG, SYSTEM_PROMPT_FILE_NAME]),
   ];
 
-  if (inline) return { command: CLAUDE_BINARY, args };
+  const mcpConfigFile =
+    mcpConfig === null ? {} : { mcpConfigFile: { relativePath: MCP_CONFIG_FILE_NAME, content: mcpConfig } };
+
+  if (inline) return { command: CLAUDE_BINARY, args, ...mcpConfigFile };
 
   return {
     command: CLAUDE_BINARY,
     args,
     stdin: spec.prompt,
     ephemeralFile: { relativePath: SYSTEM_PROMPT_FILE_NAME, content: spec.instructions },
+    ...mcpConfigFile,
   };
 }
 

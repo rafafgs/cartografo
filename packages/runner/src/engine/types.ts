@@ -618,6 +618,35 @@ export type McpServerConnection =
       readonly headers?: Readonly<Record<string, string>>;
     };
 
+/**
+ * What an engine says about the MCP surface of the sessions it opens (t1970).
+ *
+ * A STATIC claim about the mechanism, in the same family as
+ * {@link McpDiscovery}: nothing here spawns a process, reads a file or checks
+ * that the installed CLI supports the flag. `closed: true` means "this adapter
+ * builds every session with a closed list"; it does not mean "a probe found
+ * the surface closed".
+ *
+ * `notClosed` is as much of the claim as `closed`: what the mechanism was
+ * measured NOT to remove is named, and an audit that listed only what it
+ * closes would be claiming more than anybody measured.
+ */
+export interface ToolSurfaceAudit {
+  readonly engine: string;
+  /** Every session this adapter opens starts with a closed MCP list. */
+  readonly closed: boolean;
+  /** How, in words; non-empty. */
+  readonly mechanism: string;
+  /** The engine's own switches that close it. */
+  readonly closedBy: readonly string[];
+  /** Servers known to be outside the closure; empty when `closed`. */
+  readonly outside: readonly McpServerRef[];
+  /** Kinds of surface the mechanism does NOT remove. */
+  readonly notClosed: readonly string[];
+  /** Why it is not closed; `null` when it is. */
+  readonly reason: string | null;
+}
+
 export interface EngineAdapter {
   /** Stable identifier, persisted on the session row. */
   readonly engineName: string;
@@ -720,6 +749,22 @@ export interface EngineAdapter {
    * Resolution, never invocation: nothing here opens a connection.
    */
   resolveMcpServerConnection?(name: string): Promise<McpServerConnection | null>;
+
+  /**
+   * Whether every session this engine opens starts with a closed MCP surface,
+   * and what that does not cover (t1970).
+   *
+   * Optional in the METHOD, for the same compatibility reason as
+   * {@link discoverMcpServers}. And the guard is not optional for the caller:
+   * an adapter that does not implement this is NOT an engine with a closed
+   * surface, and absence must never be reported as `closed: true` — nor as
+   * `closed: false`, which would be a measurement nobody made. Check
+   * `typeof adapter.auditToolSurface === 'function'` and report "not
+   * implemented for this engine" when it is absent.
+   *
+   * Static: no spawn, no file read.
+   */
+  auditToolSurface?(): Promise<ToolSurfaceAudit>;
 }
 
 export class EngineError extends Error {}

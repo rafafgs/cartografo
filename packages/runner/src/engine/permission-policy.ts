@@ -28,7 +28,7 @@
  * isolation.
  */
 
-import type { SessionPermissions } from './types.ts';
+import type { SessionPermissions, SessionSpec } from './types.ts';
 
 /** What can be done with one axis of a declared policy. */
 export type PermissionOutcome = 'pass-through' | 'enforce' | 'refuse';
@@ -77,6 +77,21 @@ export const DOMAIN_SCOPED_NETWORK_REASON =
 export const NARROW_WRITE_SCOPE_REASON =
   'write scope narrower than the whole workspace is not supported by the claude-code adapter — ' +
   'declare `escrita: []` or `escrita: ["**"]`';
+
+/**
+ * Prefix of the refusal of a remote MCP server under a closed network (t1970).
+ *
+ * The denied list closes `WebFetch` and a handful of shell utilities, but it
+ * cannot close a connection the ENGINE opens on its own: an http MCP server is
+ * reached by the CLI itself, so declaring the network closed and listing one
+ * would be a policy enforced less than it reads. The reason names the servers
+ * and never their url or headers.
+ */
+export const REMOTE_MCP_SERVER_REASON_PREFIX = 'remote MCP server under a closed network: ';
+
+/** What the author does about it. */
+export const REMOTE_MCP_SERVER_REASON_REMEDY =
+  ' — declare `network.allowed: true` or list stdio servers only';
 
 const PASS_THROUGH: PermissionDecision = Object.freeze({
   outcome: 'pass-through',
@@ -157,10 +172,14 @@ const NOTHING_RESOLVED: ResolvedPermissions = Object.freeze({
  * @param permissions The declared policy, or `undefined` for a session that
  *   declared none — which resolves to nothing denied and nothing refused, the
  *   behaviour of every session opened before the field existed.
+ * @param mcpServers The servers the session lists (t1970). Optional, so every
+ *   existing call is unchanged. A remote one is refused when the network is
+ *   closed; stdio ones are not, because the engine spawns them locally.
  * @returns The tools to deny and the reasons to refuse.
  */
 export function resolvePermissions(
   permissions: SessionPermissions | undefined,
+  mcpServers?: SessionSpec['mcpServers'],
 ): ResolvedPermissions {
   if (permissions === undefined) return NOTHING_RESOLVED;
 
@@ -169,11 +188,22 @@ export function resolvePermissions(
     resolveNetworkPolicy(permissions.network),
   ];
 
+  const remote = permissions.network.allowed
+    ? []
+    : (mcpServers ?? [])
+        .filter((server) => server.connection.transport === 'http')
+        .map((server) => server.name);
+
   return {
     deniedTools: decisions.flatMap((decision) => [...decision.deniedTools]),
-    refusals: decisions
-      .map((decision) => decision.reason)
-      .filter((reason): reason is string => reason !== null),
+    refusals: [
+      ...decisions
+        .map((decision) => decision.reason)
+        .filter((reason): reason is string => reason !== null),
+      ...(remote.length === 0
+        ? []
+        : [`${REMOTE_MCP_SERVER_REASON_PREFIX}${remote.join(', ')}${REMOTE_MCP_SERVER_REASON_REMEDY}`]),
+    ],
   };
 }
 

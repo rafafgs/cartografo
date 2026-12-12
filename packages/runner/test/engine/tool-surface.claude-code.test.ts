@@ -43,6 +43,7 @@ import { CopilotAdapter } from '../../src/engine/copilot-adapter.ts';
 import { ShellAdapter } from '../../src/engine/shell-adapter.ts';
 import {
   SessionStartError,
+  type EngineAdapter,
   type McpServerConnection,
   type SessionSpec,
   type SessionStatus,
@@ -322,10 +323,16 @@ test('AT13 — the audit is the static claim of the ticket, with fresh arrays', 
 });
 
 test('AT14 — only the claude-code adapter has the audit; absence is not a closed surface', () => {
-  assert.equal(typeof new ClaudeCodeAdapter().auditToolSurface, 'function');
-  assert.notEqual(typeof new CodexAdapter().auditToolSurface, 'function');
-  assert.notEqual(typeof new CopilotAdapter().auditToolSurface, 'function');
-  assert.notEqual(typeof new ShellAdapter().auditToolSurface, 'function');
+  const adapters: EngineAdapter[] = [
+    new ClaudeCodeAdapter(),
+    new CodexAdapter(),
+    new CopilotAdapter(),
+    new ShellAdapter(),
+  ];
+  assert.deepEqual(
+    adapters.map((adapter) => typeof adapter.auditToolSurface === 'function'),
+    [true, false, false, false],
+  );
 });
 
 // ---------------------------------------------------------------------------

@@ -50,6 +50,7 @@ import {
   type SessionSpec,
   type SessionStatus,
   type SessionUsage,
+  type ToolSurfaceAudit,
 } from './types.ts';
 
 /** Wait between the SIGTERM and the SIGKILL. */
@@ -643,40 +644,48 @@ export class ClaudeCodeAdapter implements EngineAdapter {
     // less than what was declared is the one failure mode a permission system
     // may never have — and a half-open session would already have produced
     // output, a pid and a row somewhere.
-    const { refusals } = resolvePermissions(spec.permissions);
+    const { refusals } = resolvePermissions(spec.permissions, spec.mcpServers);
     if (refusals.length > 0) {
       throw new SessionStartError(`${PERMISSION_REFUSAL_PREFIX}${refusals.join('; ')}`);
     }
 
     const command = this.#commandBuilder(spec);
 
-    // BEFORE the spawn, because the engine reads it as it comes up (t203). Mode
-    // 0600 and then a `chmod` on top of it: `writeFileSync`'s mode only applies
-    // when the file is CREATED, so a leftover from a session that died between
-    // the write and the cleanup would keep whatever permissions it had. The
-    // content is a node's instructions, in a directory a session runs commands
-    // in — world-readable would be a skill leaking to every process on the box.
-    let ephemeralFilePath: string | null = null;
-    if (command.ephemeralFile) {
-      ephemeralFilePath = join(spec.workingDir, command.ephemeralFile.relativePath);
-      writeFileSync(ephemeralFilePath, command.ephemeralFile.content, {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-      chmodSync(ephemeralFilePath, 0o600);
+    // BEFORE the spawn, because the engine reads them as it comes up (t203,
+    // t1970). Mode 0600 and then a `chmod` on top of it: `writeFileSync`'s mode
+    // only applies when the file is CREATED, so a leftover from a session that
+    // died between the write and the cleanup would keep whatever permissions it
+    // had. One file is a node's instructions and the other can carry a server's
+    // credentials, in a directory a session runs commands in — world-readable
+    // would be a skill, or a token, leaking to every process on the box.
+    //
+    // A write that throws leaves nothing behind: whatever was already written is
+    // removed before the error leaves, so a start failure holds no file.
+    const written: string[] = [];
+    try {
+      for (const file of [command.ephemeralFile, command.mcpConfigFile]) {
+        if (file === undefined) continue;
+        const path = join(spec.workingDir, file.relativePath);
+        written.push(path);
+        writeFileSync(path, file.content, { encoding: 'utf8', mode: 0o600 });
+        chmodSync(path, 0o600);
+      }
+    } catch (error) {
+      this.#removeEphemeralFiles(written);
+      throw error;
     }
 
     // `stdin` piped only when there is something to write into it. Invariant 6
     // forbids the third shape — a pipe open with nothing written and nothing
     // closing it — and the lifecycle writes under the same condition it pipes.
     //
-    // The file is removed on the one funnel every terminal path goes through —
+    // The files are removed on the one funnel every terminal path goes through —
     // natural completion, either watchdog, a `cancel()`, the escalation's
     // safety net and the post-spawn `error` — which is the listener's
     // `onFinished`, removed FIRST and forwarded after. A file left behind is a
     // skill sitting in a worktree that gets handed back to somebody else.
     const forwarded =
-      ephemeralFilePath === null ? listener : this.#removingOnFinish(listener, ephemeralFilePath);
+      written.length === 0 ? listener : this.#removingOnFinish(listener, written);
 
     try {
       return await this.#lifecycle.start(spec, forwarded, {
@@ -688,7 +697,7 @@ export class ClaudeCodeAdapter implements EngineAdapter {
       // A session that never came up never reaches `onFinished`, so the
       // cleanup above never runs. Without this, a failing binary would leave
       // the node's instructions behind in the worktree on every attempt.
-      this.#removeEphemeralFile(ephemeralFilePath);
+      this.#removeEphemeralFiles(written);
       throw error;
     }
   }
@@ -834,15 +843,45 @@ export class ClaudeCodeAdapter implements EngineAdapter {
   }
 
   /**
+   * Every session of this adapter starts with a closed MCP list (t1970).
+   *
+   * Static: it reports what `buildCommand` ALWAYS assembles — `--mcp-config` with
+   * an explicit value (empty, or the file of the listed servers) plus
+   * `--strict-mcp-config` — and does not spawn the CLI, read a file or check
+   * that the installed `claude` knows the flag. A `claude` too old for it fails
+   * like any bad flag, on its own message, at the start of a session.
+   *
+   * `notClosed` is measured, not hoped: on claude 2.1.341 the pair removes every
+   * MCP tool and server, and leaves 40 skills, 76 slash commands, 11 plugins and
+   * 6 agents attached. `--disable-slash-commands` would remove the first two but
+   * also the built-in `Skill` tool, so it is deliberately not used.
+   *
+   * Fresh arrays on every call: the result is the caller's to mutate.
+   */
+  async auditToolSurface(): Promise<ToolSurfaceAudit> {
+    return {
+      engine: this.engineName,
+      closed: true,
+      mechanism:
+        '--strict-mcp-config with an explicit --mcp-config on every session: ' +
+        'only the servers the session spec lists are attached',
+      closedBy: ['--strict-mcp-config'],
+      outside: [],
+      notClosed: ['skills', 'slash commands', 'plugins', 'agents'],
+      reason: null,
+    };
+  }
+
+  /**
    * The caller's listener, with the ephemeral file removed before its
    * `onFinished` runs. `onEngineRef` is forwarded only if the caller has one,
    * because the lifecycle asks no line for a ref nobody listens for.
    */
-  #removingOnFinish(listener: SessionListener, path: string): SessionListener {
+  #removingOnFinish(listener: SessionListener, paths: readonly string[]): SessionListener {
     const forwarded: SessionListener = {
       onOutput: (line) => listener.onOutput(line),
       onFinished: (status, exitCode, detail) => {
-        this.#removeEphemeralFile(path);
+        this.#removeEphemeralFiles(paths);
         listener.onFinished(status, exitCode, detail);
       },
     };
@@ -850,8 +889,14 @@ export class ClaudeCodeAdapter implements EngineAdapter {
     return forwarded;
   }
 
+  /** Removes every file this session wrote, each on its own: one failure leaves the rest to go. */
+  #removeEphemeralFiles(paths: readonly string[]): void {
+    for (const path of paths) this.#removeEphemeralFile(path);
+  }
+
   /**
-   * Removes the ephemeral system-prompt file, if this session wrote one.
+   * Removes one ephemeral file (the system prompt or the MCP config), if this
+   * session wrote it.
    *
    * Best effort by design: the failure modes are a file the session itself
    * deleted, a directory already torn down by whoever owns the worktree, or a
@@ -860,8 +905,7 @@ export class ClaudeCodeAdapter implements EngineAdapter {
    * a leftover file, and the leftover is what this method is trying to prevent
    * in the first place.
    */
-  #removeEphemeralFile(path: string | null): void {
-    if (path === null) return;
+  #removeEphemeralFile(path: string): void {
     try {
       rmSync(path, { force: true });
     } catch {

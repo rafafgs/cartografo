@@ -63,6 +63,7 @@ import {
   type SessionListener,
   type SessionSpec,
   type SessionStatus,
+  type ToolSurfaceAudit,
 } from './types.ts';
 
 /** Wait between the SIGTERM and the SIGKILL. */
@@ -196,6 +197,8 @@ export interface CopilotAdapterOptions {
   readonly mcpConfigPath?: string;
   /** Test seam: deadline of the MCP discovery probe. Default 10s. */
   readonly mcpProbeDeadlineMs?: number;
+  /** Directory the per-session homes are created under. Default `os.tmpdir()`. */
+  readonly sessionHomeRoot?: string;
 }
 
 /** What a live session keeps beyond the shared lifecycle. The adapter persists nothing (D1). */
@@ -235,6 +238,8 @@ export function extractResultExitCode(line: string): number | null {
 
 export class CopilotAdapter implements EngineAdapter {
   readonly engineName = 'copilot';
+
+  declare readonly auditToolSurface?: () => Promise<ToolSurfaceAudit>;
 
   /** The session lifecycle, shared with the other two CLI adapters (t678). */
   readonly #lifecycle: ProcessLifecycle<CopilotSessionState>;

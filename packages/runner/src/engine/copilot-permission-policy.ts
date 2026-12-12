@@ -86,7 +86,7 @@
  *   Claude Code and Codex the same declaration means "no writes".
  */
 
-import type { SessionPermissions } from './types.ts';
+import type { SessionPermissions, SessionSpec } from './types.ts';
 
 /**
  * Prefix of every refusal for a policy this engine cannot express.
@@ -180,6 +180,7 @@ function networkRefusal(network: SessionPermissions['network']): string | null {
  */
 export function resolveCopilotPermissions(
   permissions: SessionPermissions | undefined,
+  _mcpServers?: SessionSpec['mcpServers'],
 ): CopilotPermissionDecision {
   if (permissions === undefined) return PASS_THROUGH;
 

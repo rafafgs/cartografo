@@ -92,6 +92,24 @@ export interface EngineCommand {
    * not fit in the argv. Absent means stdin stays closed (invariant 6).
    */
   readonly stdin?: string;
+  readonly mcpConfigFile?: { readonly relativePath: string; readonly content: string };
+}
+
+export const COPILOT_SESSION_HOME_PREFIX = 'cartografo-copilot-';
+export const MCP_CONFIG_FILE_NAME = 'session-mcp.json';
+export const ADDITIONAL_MCP_CONFIG_FLAG = '--additional-mcp-config';
+export const MCP_SERVERS_INVALID_PREFIX = 'mcp servers invalid: ';
+
+export function sessionHomePath(_engineRef: string, _root?: string): string {
+  throw new Error('not implemented');
+}
+
+export function withSessionHome(_environment: NodeJS.ProcessEnv, _home: string): NodeJS.ProcessEnv {
+  throw new Error('not implemented');
+}
+
+export function assertValidMcpServerNames(_servers: NonNullable<SessionSpec['mcpServers']>): void {
+  throw new Error('not implemented');
 }
 
 /**
@@ -174,6 +192,7 @@ export function buildCommand(
   engineRef: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  _sessionHomeRoot?: string,
 ): EngineCommand {
   const model = resolveModel(spec, env);
   const { permissionArgs } = resolveCopilotPermissions(spec.permissions);

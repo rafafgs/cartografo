@@ -86,7 +86,7 @@
  *   Claude Code and Codex the same declaration means "no writes".
  */
 
-import type { SessionPermissions } from './types.ts';
+import type { SessionPermissions, SessionSpec } from './types.ts';
 
 /**
  * Prefix of every refusal for a policy this engine cannot express.
@@ -125,6 +125,23 @@ export const DOMAIN_SCOPED_NETWORK_REASON =
   'domain-scoped network allow is not supported by the copilot adapter — `--allow-url` alone ' +
   'restricts nothing and the rule that closes the rest also beats it; ' +
   'declare `rede` without `dominios`, or `rede.permitido: false`';
+
+/**
+ * Refusal of a remote MCP server under a closed network (t1972): the CLI opens
+ * that connection itself and `--deny-tool url` cannot stop it, so the session
+ * would either run with a server it cannot reach or with a network it was told
+ * was closed. Names the servers, never a url.
+ */
+function remoteServerRefusal(mcpServers: SessionSpec['mcpServers']): string | null {
+  const remote = (mcpServers ?? []).filter(({ connection }) => connection.transport === 'http');
+  if (remote.length === 0) return null;
+  const names = remote.map(({ name }) => JSON.stringify(name)).join(', ');
+  return (
+    `remote MCP server ${names} cannot be listed under a closed network by the copilot adapter — ` +
+    'the CLI opens that connection itself and no rule here stops it; ' +
+    'declare `rede.permitido: true` or list stdio servers only'
+  );
+}
 
 /** What can be done with a declared policy. */
 export type CopilotPermissionOutcome = 'pass-through' | 'enforce' | 'refuse';
@@ -176,16 +193,21 @@ function networkRefusal(network: SessionPermissions['network']): string | null {
  * @param permissions The declared policy, or `undefined` for a session that
  *   declared none — which resolves to no flags and no refusals, the argv of
  *   every session opened before the field was read.
+ * @param mcpServers The servers the session lists (t1972). Optional, so every
+ *   existing call is unchanged. A remote one is refused when the network is
+ *   closed; stdio servers and a session with no declared policy pass.
  * @returns The flags to splice in, or the reasons to refuse.
  */
 export function resolveCopilotPermissions(
   permissions: SessionPermissions | undefined,
+  mcpServers?: SessionSpec['mcpServers'],
 ): CopilotPermissionDecision {
   if (permissions === undefined) return PASS_THROUGH;
 
   const refusals = [
     filesystemRefusal(permissions.filesystem),
     networkRefusal(permissions.network),
+    permissions.network.allowed ? null : remoteServerRefusal(mcpServers),
   ].filter((reason): reason is string => reason !== null);
   if (refusals.length > 0) return { outcome: 'refuse', permissionArgs: [], refusals };
 

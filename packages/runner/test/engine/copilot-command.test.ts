@@ -17,19 +17,33 @@
  */
 
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  ADDITIONAL_MCP_CONFIG_FLAG,
   ARGV_INLINE_LIMIT_BYTES,
   ARGV_INLINE_LIMIT_POSIX_BYTES,
   COPILOT_BINARY,
+  COPILOT_SESSION_HOME_PREFIX,
   ENGINE_STDIO,
+  MCP_CONFIG_FILE_NAME,
+  MCP_SERVERS_INVALID_PREFIX,
   TRIVIAL_MODEL_VARIABLE,
+  assertValidMcpServerNames,
   buildCommand,
   buildEnvironment,
   buildProbeCommand,
+  sessionHomePath,
+  withSessionHome,
 } from '../../src/engine/copilot-command.ts';
-import { composeSingleArgument, type SessionSpec } from '../../src/engine/types.ts';
+import {
+  SessionStartError,
+  composeSingleArgument,
+  type McpServerConnection,
+  type SessionSpec,
+} from '../../src/engine/types.ts';
 
 const INSTRUCTIONS = 'You are node "ingest". Load the file and report the row count.';
 const PROMPT = 'Run 4 of the nightly load.';
@@ -303,4 +317,231 @@ test('the model and the permission flags survive the oversized branch', () => {
 
   assert.ok(args.includes('--allow-all-urls'));
   assert.equal(args[args.indexOf('--model') + 1], 'm1');
+});
+
+/* --- t1972: the closed MCP surface (AT1-AT9) ------------------------------------- */
+
+const ROOT = '/r';
+const STDIO: McpServerConnection = {
+  transport: 'stdio',
+  command: 'srv-binary-x',
+  args: ['--arg-marker'],
+  env: { TOKEN: 's3cr3t-env' },
+};
+const HTTP: McpServerConnection = {
+  transport: 'http',
+  url: 'https://mcp.example.test/endpoint',
+  headers: { Authorization: 's3cr3t-hdr' },
+};
+const listed = (...servers: Array<{ name: string; connection: McpServerConnection }>): Partial<SessionSpec> => ({
+  mcpServers: servers,
+});
+const homeOf = (root: string): string => join(root, `${COPILOT_SESSION_HOME_PREFIX}${ENGINE_REF}`);
+
+test('AT1 — the session home is <root>/cartografo-copilot-<ref>, deterministic, tmpdir by default', () => {
+  assert.equal(COPILOT_SESSION_HOME_PREFIX, 'cartografo-copilot-');
+  assert.equal(sessionHomePath(ENGINE_REF, ROOT), `/r/cartografo-copilot-${ENGINE_REF}`);
+  assert.equal(sessionHomePath(ENGINE_REF, ROOT), sessionHomePath(ENGINE_REF, ROOT));
+  assert.equal(sessionHomePath(ENGINE_REF), join(tmpdir(), `cartografo-copilot-${ENGINE_REF}`));
+});
+
+test('AT2 — withSessionHome sets COPILOT_HOME, drops COPILOT_ALLOW_ALL, mutates nothing', () => {
+  const input = { COPILOT_HOME: '/operator', COPILOT_ALLOW_ALL: 'true', GH_TOKEN: 't', X: '1' };
+  const frozen = { ...input };
+  const out = withSessionHome(input, '/h');
+
+  assert.deepEqual(out, { COPILOT_HOME: '/h', GH_TOKEN: 't', X: '1' });
+  assert.ok(!('COPILOT_ALLOW_ALL' in out));
+  assert.deepEqual(input, frozen, 'the argument was mutated');
+
+  const bare = { GH_TOKEN: 't' };
+  assert.deepEqual(withSessionHome(bare, '/h'), { GH_TOKEN: 't', COPILOT_HOME: '/h' });
+  assert.deepEqual(bare, { GH_TOKEN: 't' });
+});
+
+test('AT3 — an absent, undefined or empty list leaves the argv byte-identical and writes no file', () => {
+  const baseline = [
+    '-p',
+    composeSingleArgument(spec()),
+    '--output-format',
+    'json',
+    '--allow-all-tools',
+    '--disable-builtin-mcps',
+    '--no-custom-instructions',
+    '--no-ask-user',
+    '--log-level',
+    'none',
+    '-C',
+    '/tmp/test-worktree',
+    '--session-id',
+    ENGINE_REF,
+  ];
+  for (const extra of [{}, { mcpServers: undefined }, { mcpServers: [] }] as Array<Partial<SessionSpec>>) {
+    const command = buildCommand(spec(extra), ENGINE_REF, {}, 'linux', ROOT);
+    assert.deepEqual(command.args, baseline);
+    assert.ok(!command.args.includes(ADDITIONAL_MCP_CONFIG_FLAG));
+    assert.equal(command.mcpConfigFile, undefined);
+  }
+  assert.equal(ADDITIONAL_MCP_CONFIG_FLAG, '--additional-mcp-config');
+});
+
+test('AT4 — a listed server adds the flag and ONE @path value, after --model and before the permission flags', () => {
+  const subject = spec({
+    model: 'm1',
+    ...permitting(['**'], { allowed: true }),
+    ...listed({ name: 'a', connection: STDIO }, { name: 'b', connection: HTTP }),
+  });
+  const { args, mcpConfigFile } = buildCommand(subject, ENGINE_REF, {}, 'linux', ROOT);
+
+  const at = args.indexOf(ADDITIONAL_MCP_CONFIG_FLAG);
+  assert.notEqual(at, -1);
+  assert.equal(args.filter((argument) => argument === ADDITIONAL_MCP_CONFIG_FLAG).length, 1);
+  assert.equal(args[at + 1], `@${join(homeOf(ROOT), MCP_CONFIG_FILE_NAME)}`);
+  assert.equal(MCP_CONFIG_FILE_NAME, 'session-mcp.json');
+  assert.ok(at > args.indexOf('--session-id'));
+  assert.deepEqual(args.slice(at - 2, at), ['--model', 'm1']);
+  assert.deepEqual(args.slice(at + 2), ['--allow-all-urls'], 'the permission flags stay last');
+
+  assert.equal(mcpConfigFile?.relativePath, 'session-mcp.json');
+  assert.deepEqual(JSON.parse(mcpConfigFile?.content ?? 'null'), {
+    mcpServers: {
+      a: {
+        type: 'local',
+        command: 'srv-binary-x',
+        args: ['--arg-marker'],
+        env: { TOKEN: 's3cr3t-env' },
+        tools: ['*'],
+      },
+      b: {
+        type: 'http',
+        url: 'https://mcp.example.test/endpoint',
+        headers: { Authorization: 's3cr3t-hdr' },
+        tools: ['*'],
+      },
+    },
+  });
+});
+
+test('AT4 — without a model the pair follows --session-id; empty env or headers are omitted', () => {
+  const { args, mcpConfigFile } = buildCommand(
+    spec(
+      listed(
+        { name: 'a', connection: { ...STDIO, env: {} } },
+        { name: 'b', connection: { transport: 'http', url: 'https://x.test', headers: {} } },
+        { name: 'c', connection: { transport: 'http', url: 'https://y.test' } },
+      ),
+    ),
+    ENGINE_REF,
+    {},
+    'linux',
+    ROOT,
+  );
+  const at = args.indexOf(ADDITIONAL_MCP_CONFIG_FLAG);
+  assert.deepEqual(args.slice(at - 2, at), ['--session-id', ENGINE_REF]);
+  assert.equal(at + 2, args.length);
+
+  const parsed = JSON.parse(mcpConfigFile?.content ?? 'null') as {
+    mcpServers: Record<string, Record<string, unknown>>;
+  };
+  assert.ok(!('env' in parsed.mcpServers.a));
+  assert.ok(!('headers' in parsed.mcpServers.b));
+  assert.ok(!('headers' in parsed.mcpServers.c));
+});
+
+test('AT4 — listed order is kept, integer-like names and __proto__ included', () => {
+  const { mcpConfigFile } = buildCommand(
+    spec(
+      listed(
+        { name: 'z', connection: STDIO },
+        { name: '2', connection: STDIO },
+        { name: '__proto__', connection: STDIO },
+        { name: '1', connection: STDIO },
+      ),
+    ),
+    ENGINE_REF,
+    {},
+    'linux',
+    ROOT,
+  );
+  const content = mcpConfigFile?.content ?? '';
+  const positions = ['"z":', '"2":', '"__proto__":', '"1":'].map((key) => content.indexOf(key));
+  assert.ok(positions.every((position) => position > 0), content);
+  assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'the listed order moved');
+});
+
+test('AT5 — no secret, command, arg or url reaches an argv element or stdin, inline or oversized', () => {
+  const distinctive = ['s3cr3t-env', 's3cr3t-hdr', 'srv-binary-x', '--arg-marker', 'mcp.example.test'];
+  for (const instructions of [INSTRUCTIONS, fillingTo(ARGV_INLINE_LIMIT_BYTES + 100)]) {
+    const { args, stdin } = buildCommand(
+      spec({ instructions, ...listed({ name: 'a', connection: STDIO }, { name: 'b', connection: HTTP }) }),
+      ENGINE_REF,
+      {},
+      'linux',
+      ROOT,
+    );
+    for (const marker of distinctive) {
+      assert.ok(!args.some((argument) => argument.includes(marker)), `${marker} is on the argv`);
+      assert.ok(!(stdin ?? '').includes(marker), `${marker} is on stdin`);
+    }
+  }
+});
+
+test('AT6 — 200 listed servers leave the argv as long as one', () => {
+  const many = Array.from({ length: 200 }, (_, index) => ({ name: `server-${index}`, connection: STDIO }));
+  const one = buildCommand(spec(listed({ name: 'server-0', connection: STDIO })), ENGINE_REF, {}, 'linux', ROOT);
+  const all = buildCommand(spec(listed(...many)), ENGINE_REF, {}, 'linux', ROOT);
+
+  assert.equal(all.args.length, one.args.length);
+  assert.equal(all.args.join('').length, one.args.join('').length);
+});
+
+test('AT7 — the same spec twice gives deepEqual commands', () => {
+  const subject = spec(listed({ name: 'a', connection: STDIO }, { name: 'b', connection: HTTP }));
+  assert.deepEqual(
+    buildCommand(subject, ENGINE_REF, {}, 'linux', ROOT),
+    buildCommand(subject, ENGINE_REF, {}, 'linux', ROOT),
+  );
+});
+
+test('AT8 — a repeated and a blank name are refused in words, without a value', () => {
+  assert.equal(MCP_SERVERS_INVALID_PREFIX, 'mcp servers invalid: ');
+  const cases = [
+    [
+      { name: 'dup', connection: STDIO },
+      { name: 'dup', connection: HTTP },
+    ],
+    [{ name: '   ', connection: HTTP }],
+  ];
+  for (const servers of cases) {
+    for (const run of [
+      () => buildCommand(spec({ mcpServers: servers }), ENGINE_REF, {}, 'linux', ROOT),
+      () => assertValidMcpServerNames(servers),
+    ]) {
+      assert.throws(run, (error: unknown) => {
+        assert.ok(error instanceof SessionStartError);
+        assert.ok(error.message.startsWith(MCP_SERVERS_INVALID_PREFIX), error.message);
+        for (const secret of ['s3cr3t-env', 's3cr3t-hdr', 'mcp.example.test', 'srv-binary-x']) {
+          assert.ok(!error.message.includes(secret), `${secret} leaked into the refusal`);
+        }
+        return true;
+      });
+    }
+  }
+  assert.throws(
+    () => assertValidMcpServerNames([{ name: 'dup', connection: STDIO }, { name: 'dup', connection: STDIO }]),
+    /"dup"/,
+  );
+  assert.doesNotThrow(() => assertValidMcpServerNames([]));
+});
+
+test('AT9 — past the inline limit the pair survives, -p is gone and stdin is the composition', () => {
+  const subject = spec({
+    instructions: fillingTo(ARGV_INLINE_LIMIT_BYTES + 100),
+    ...listed({ name: 'a', connection: STDIO }),
+  });
+  const { args, stdin } = buildCommand(subject, ENGINE_REF, {}, 'linux', ROOT);
+
+  assert.ok(!args.includes('-p'));
+  assert.equal(stdin, composeSingleArgument(subject));
+  assert.equal(args[args.indexOf(ADDITIONAL_MCP_CONFIG_FLAG) + 1], `@${join(homeOf(ROOT), MCP_CONFIG_FILE_NAME)}`);
 });

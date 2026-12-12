@@ -801,6 +801,7 @@ const PROBE_REPORT = {
     origin: 'cli' as const,
     resolved_at: '2026-09-06T12:00:00.000Z',
   },
+  tool_surface: { supported: false as const },
   workspace: {
     working_dir: '/home/op/cartografo',
     working_dir_resolved: '/home/op/cartografo',

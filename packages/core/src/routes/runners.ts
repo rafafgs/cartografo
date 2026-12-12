@@ -74,6 +74,7 @@ import {
   requestRunnerRecheck,
   type McpOrigin,
   type ProbeReport,
+  type ProbeToolSurface,
 } from '../repositories/runner-probes.ts';
 import {
   getRunner,
@@ -94,6 +95,70 @@ interface Refusal {
   /** Dotted path of what was wrong — `cli.available`, `workspace.working_dir`. */
   field: string;
   message: string;
+}
+
+/**
+ * Reads the `tool_surface` half of a probe (t1974).
+ *
+ * An omitted key is an older runner and is read as `{supported: false}`: the
+ * report is whole, so it also replaces a stored audit. `{supported: false}`
+ * means UNKNOWN and never closed, so nothing here defaults a missing field to
+ * a boolean — a supported audit has to say `closed` itself. Extra keys on an
+ * unsupported answer are ignored and not stored.
+ *
+ * @param value The `tool_surface` key of the body (untrusted); `undefined` when absent.
+ * @returns The value to store, or the refusal to answer with.
+ */
+function readToolSurface(value: unknown): { toolSurface: ProbeToolSurface } | { refusal: Refusal } {
+  if (value === undefined) return { toolSurface: { supported: false } };
+
+  const fail = (field: string, message: string): { refusal: Refusal } => ({ refusal: { field, message } });
+  if (!isObject(value)) {
+    return fail('tool_surface', 'tool_surface, when sent, has to be an object — {"supported": false} says the engine cannot audit');
+  }
+  if (typeof value.supported !== 'boolean') {
+    return fail(
+      'tool_surface.supported',
+      'tool_surface.supported has to be a boolean — an engine that cannot audit its tool surface is not one that is closed',
+    );
+  }
+  if (!value.supported) return { toolSurface: { supported: false } };
+
+  if (typeof value.closed !== 'boolean') {
+    return fail('tool_surface.closed', 'tool_surface.closed has to be a boolean when tool_surface.supported is true');
+  }
+  if (typeof value.mechanism !== 'string' || value.mechanism.trim() === '') {
+    return fail('tool_surface.mechanism', 'tool_surface.mechanism has to be a non-empty string — how the surface is closed, in words');
+  }
+  const lists: Record<'closed_by' | 'not_closed', string[]> = { closed_by: [], not_closed: [] };
+  for (const key of ['closed_by', 'not_closed'] as const) {
+    const list = value[key];
+    if (!Array.isArray(list) || !list.every((item) => typeof item === 'string' && item.trim() !== '')) {
+      return fail(`tool_surface.${key}`, `tool_surface.${key} has to be a list of non-empty strings`);
+    }
+    lists[key] = [...(list as string[])];
+  }
+  if (
+    !Array.isArray(value.outside) ||
+    !value.outside.every((entry) => isObject(entry) && typeof entry.name === 'string' && entry.name.trim() !== '')
+  ) {
+    return fail('tool_surface.outside', 'tool_surface.outside has to be a list of objects with a non-empty string "name"');
+  }
+  if (value.reason !== undefined && value.reason !== null && typeof value.reason !== 'string') {
+    return fail('tool_surface.reason', 'tool_surface.reason, when sent, has to be a string or null');
+  }
+
+  return {
+    toolSurface: {
+      supported: true,
+      closed: value.closed,
+      mechanism: value.mechanism,
+      closed_by: lists.closed_by,
+      outside: (value.outside as Array<{ name: string }>).map((entry) => ({ name: entry.name })),
+      not_closed: lists.not_closed,
+      reason: typeof value.reason === 'string' ? value.reason : null,
+    },
+  };
 }
 
 /**
@@ -194,6 +259,9 @@ function readProbeReport(body: unknown): { report: ProbeReport } | { refusal: Re
     };
   }
 
+  const toolSurface = readToolSurface(root.tool_surface);
+  if ('refusal' in toolSurface) return toolSurface;
+
   const workspace = isObject(root.workspace) ? root.workspace : undefined;
   if (workspace === undefined) {
     return {
@@ -228,6 +296,7 @@ function readProbeReport(body: unknown): { report: ProbeReport } | { refusal: Re
         authenticated: cli.authenticated as boolean,
       },
       mcp: discovery,
+      tool_surface: toolSurface.toolSurface,
       workspace: {
         working_dir: workspace.working_dir as string,
         working_dir_resolved: workspace.working_dir_resolved as string,

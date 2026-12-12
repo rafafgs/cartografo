@@ -216,3 +216,40 @@ test('a refusal happens before any spawn, asserted through CopilotAdapter', asyn
   assert.equal(built, 0);
   assert.equal(adapter.liveSessionCount, 0);
 });
+
+/* --- t1972 AT10: a remote server under a closed network ---------------------------- */
+
+test('AT10 — a closed network refuses a listed http server by name, never by url', () => {
+  const http = {
+    name: 'remote-one',
+    connection: { transport: 'http', url: 'https://mcp.example.test/endpoint', headers: { A: 's3cr3t' } },
+  } as const;
+  const stdio = {
+    name: 'local-one',
+    connection: { transport: 'stdio', command: 'x', args: [], env: {} },
+  } as const;
+  const closed = { network: { allowed: false }, filesystem: { write: ['**'] } } as const;
+
+  const refused = resolveCopilotPermissions(closed, [http]);
+  assert.equal(refused.outcome, 'refuse');
+  assert.equal(refused.refusals.length, 1);
+  assert.ok(refused.refusals[0]?.includes('remote-one'));
+  assert.ok(!refused.refusals[0]?.includes('mcp.example.test'));
+  assert.ok(!refused.refusals[0]?.includes('s3cr3t'));
+  assert.ok(refused.refusals[0]?.includes('rede.permitido: true'));
+
+  assert.equal(resolveCopilotPermissions(closed, [stdio]).refusals.length, 0);
+  assert.equal(
+    resolveCopilotPermissions({ ...closed, network: { allowed: true } }, [http]).refusals.length,
+    0,
+  );
+  assert.equal(
+    resolveCopilotPermissions({ network: { allowed: false }, filesystem: { write: ['src/**'] } }, [http])
+      .refusals.length,
+    2,
+    'the refusals of the axes add up',
+  );
+  assert.equal(resolveCopilotPermissions(undefined, [http]).refusals.length, 0);
+  assert.deepEqual(resolveCopilotPermissions(closed), resolveCopilotPermissions(closed, undefined));
+  assert.deepEqual(resolveCopilotPermissions(closed, []), resolveCopilotPermissions(closed));
+});

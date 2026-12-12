@@ -714,7 +714,30 @@ export async function buildProbeReport(
     }
   }
 
-  return { cli, mcp, workspace: buildWorkspaceReport(repoRoot, worktreesRoot) };
+  // Absence is never "closed": no method, a throw and a rejection all report
+  // `{supported: false}`, which says "unknown" (t1974). The adapter's arrays are
+  // copied so a later mutation of them cannot reach a report already built.
+  let toolSurface: ProbeReport['tool_surface'] = { supported: false };
+  if (adapter.auditToolSurface !== undefined) {
+    try {
+      const audit = await adapter.auditToolSurface();
+      toolSurface = {
+        supported: true,
+        closed: audit.closed,
+        mechanism: audit.mechanism,
+        closed_by: [...audit.closedBy],
+        outside: audit.outside.map((server) => ({ name: server.name })),
+        not_closed: [...audit.notClosed],
+        reason: audit.reason,
+      };
+    } catch (error) {
+      process.stderr.write(
+        `cartografo-runner: tool-surface audit of "${engine}" failed — ${describeError(error)}\n`,
+      );
+    }
+  }
+
+  return { cli, mcp, tool_surface: toolSurface, workspace: buildWorkspaceReport(repoRoot, worktreesRoot) };
 }
 
 /**

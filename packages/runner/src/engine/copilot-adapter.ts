@@ -32,14 +32,18 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import {
+  assertValidMcpServerNames,
   buildCommand,
   buildEnvironment,
   buildProbeCommand,
   COPILOT_BINARY,
+  sessionHomePath,
+  withSessionHome,
   type EngineCommand,
 } from './copilot-command.ts';
 import { PERMISSION_REFUSAL_PREFIX, resolveCopilotPermissions } from './copilot-permission-policy.ts';
@@ -63,6 +67,7 @@ import {
   type SessionListener,
   type SessionSpec,
   type SessionStatus,
+  type ToolSurfaceAudit,
 } from './types.ts';
 
 /** Wait between the SIGTERM and the SIGKILL. */
@@ -196,6 +201,12 @@ export interface CopilotAdapterOptions {
   readonly mcpConfigPath?: string;
   /** Test seam: deadline of the MCP discovery probe. Default 10s. */
   readonly mcpProbeDeadlineMs?: number;
+  /**
+   * Directory the per-session homes (`cartografo-copilot-<engineRef>`) are
+   * created under. Default `os.tmpdir()`; a test seam. It must exist: a root
+   * that cannot hold a directory is a refused session, not a created root.
+   */
+  readonly sessionHomeRoot?: string;
 }
 
 /** What a live session keeps beyond the shared lifecycle. The adapter persists nothing (D1). */
@@ -233,8 +244,15 @@ export function extractResultExitCode(line: string): number | null {
   return exitCode;
 }
 
+/** The errno code of a failed filesystem call, or `unknown` for anything that carries none. */
+function errnoCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : 'unknown';
+}
+
 export class CopilotAdapter implements EngineAdapter {
   readonly engineName = 'copilot';
+
 
   /** The session lifecycle, shared with the other two CLI adapters (t678). */
   readonly #lifecycle: ProcessLifecycle<CopilotSessionState>;
@@ -246,9 +264,13 @@ export class CopilotAdapter implements EngineAdapter {
   readonly #mcpListCommandBuilder: () => EngineCommand;
   readonly #mcpConfigPath: string;
   readonly #mcpProbeDeadlineMs: number;
+  readonly #sessionHomeRoot: string;
 
   constructor(options: CopilotAdapterOptions = {}) {
-    this.#commandBuilder = options.commandBuilder ?? ((spec, engineRef) => buildCommand(spec, engineRef));
+    this.#sessionHomeRoot = options.sessionHomeRoot ?? tmpdir();
+    this.#commandBuilder =
+      options.commandBuilder ??
+      ((spec, engineRef) => buildCommand(spec, engineRef, process.env, process.platform, this.#sessionHomeRoot));
     this.#environmentBuilder = options.environmentBuilder ?? ((spec) => buildEnvironment(spec));
     this.#lifecycle = new ProcessLifecycle<CopilotSessionState>({
       graceMs: options.graceMs ?? DEFAULT_GRACE_MS,
@@ -290,25 +312,57 @@ export class CopilotAdapter implements EngineAdapter {
     // command builder resolves it a second time, independently, to build the
     // argv; the duplicated call is deliberate, so neither depends on the other
     // having run. A refusal happens before the builder, before any spawn.
-    const { refusals } = resolveCopilotPermissions(spec.permissions);
+    const { refusals } = resolveCopilotPermissions(spec.permissions, spec.mcpServers);
     if (refusals.length > 0) {
       throw new SessionStartError(`${PERMISSION_REFUSAL_PREFIX}${refusals.join('; ')}`);
     }
 
+    // The same for a list the file cannot express (a repeated or blank name),
+    // and BEFORE the home exists: a refused session creates nothing.
+    assertValidMcpServerNames(spec.mcpServers ?? []);
+
     // The engine ref is OURS to choose: the stream has no start frame, and the
     // same value goes to `--session-id` through the builder and to `onEngineRef`
-    // once the process is up.
+    // once the process is up. It also names the session home.
     const engineRef = randomUUID();
-    const command = this.#commandBuilder(spec, engineRef);
+    const home = sessionHomePath(engineRef, this.#sessionHomeRoot);
+
+    // Created AFTER every refusal and BEFORE the spawn, because the CLI reads it
+    // as it comes up. From here on, every way out removes it.
+    this.#createHome(home);
+
+    let command: EngineCommand;
+    try {
+      command = this.#commandBuilder(spec, engineRef);
+      if (command.mcpConfigFile !== undefined) this.#writeServerFile(home, command.mcpConfigFile);
+    } catch (error) {
+      this.#removeHome(home);
+      throw error;
+    }
+
+    // Removed on the one funnel every terminal path goes through — natural end,
+    // either watchdog, `cancel()`, the lifecycle's safety net and the post-spawn
+    // `error` — which is the listener's `onFinished`, removed FIRST and
+    // forwarded after. A session that never came up never reaches it, so the
+    // `catch` below removes the directory too.
+    const forwarded = this.#removingOnFinish(listener, home);
 
     // `stdin` piped only when there is something to write into it: the
     // oversized composition (see `copilot-command.ts`).
-    return await this.#lifecycle.start(spec, listener, {
-      command,
-      environment: () => this.#environmentBuilder(spec),
-      state: { resultExitCode: null },
-      engineRef,
-    });
+    try {
+      return await this.#lifecycle.start(spec, forwarded, {
+        command,
+        // Applied AFTER the builder, whatever it was: an override, the base
+        // environment or a custom builder cannot point the CLI at another home
+        // or trust the working directory again.
+        environment: () => withSessionHome(this.#environmentBuilder(spec), home),
+        state: { resultExitCode: null },
+        engineRef,
+      });
+    } catch (error) {
+      this.#removeHome(home);
+      throw error;
+    }
   }
 
   /**
@@ -373,9 +427,9 @@ export class CopilotAdapter implements EngineAdapter {
    * `--disable-builtin-mcps`). Nothing is carried about WHY — `McpServerRef` is
    * `{name}` by design.
    *
-   * Nothing here is passed INTO a session: `SessionSpec` has no MCP field and no
-   * adapter has one. The runner itself calls a declared server, through this and
-   * {@link resolveMcpServerConnection}.
+   * This reads the OPERATOR's configuration, for the runner's own calls. It is
+   * not what a session gets: a session attaches exactly the servers
+   * `SessionSpec.mcpServers` lists, from its own empty home (t1972).
    *
    * It never rejects.
    */
@@ -415,6 +469,98 @@ export class CopilotAdapter implements EngineAdapter {
     if (entry === null) return null;
 
     return mcpServerConnectionFromEntry(entry, this.#probeEnvironment);
+  }
+
+  /**
+   * Every session of this adapter runs with a closed MCP list (t1972).
+   *
+   * Static: it reports what `startSession` ALWAYS does — an empty per-session
+   * `COPILOT_HOME`, plus `--additional-mcp-config` for the servers the spec
+   * lists, plus `--disable-builtin-mcps` for the CLI's own pair — and does not
+   * spawn the CLI, read a file or check the installed version. A `copilot` too
+   * old for the flag fails on its own message; one that stopped honouring
+   * `COPILOT_HOME` is caught by the real-system test, not here.
+   *
+   * `notClosed` is what the mechanism was NOT measured to remove: only MCP
+   * servers were measured.
+   *
+   * Fresh arrays on every call: the result is the caller's to mutate.
+   */
+  async auditToolSurface(): Promise<ToolSurfaceAudit> {
+    return {
+      engine: this.engineName,
+      closed: true,
+      mechanism:
+        'an empty per-session COPILOT_HOME (user, plugin and trusted-workspace servers cannot attach) ' +
+        'plus --additional-mcp-config for the servers the session spec lists, ' +
+        'measured on @github/copilot@1.0.95',
+      closedBy: ['COPILOT_HOME', '--disable-builtin-mcps'],
+      outside: [],
+      notClosed: ['skills', 'agents', 'hooks'],
+      reason: null,
+    };
+  }
+
+  /**
+   * Creates the session home: empty, 0700. The mode is applied by `chmod` on top
+   * of `mkdir`'s, which the process umask can only narrow, never widen.
+   *
+   * @throws {SessionStartError} Starting `session home unavailable: `, naming the
+   *   directory and the errno code and nothing else.
+   */
+  #createHome(home: string): void {
+    try {
+      mkdirSync(home, { mode: 0o700 });
+      chmodSync(home, 0o700);
+    } catch (error) {
+      this.#removeHome(home);
+      throw new SessionStartError(`session home unavailable: ${home} (${errnoCode(error)})`, {
+        cause: error,
+      });
+    }
+  }
+
+  /** Writes the listed servers' file into the home: 0600, set by `chmod` as well as by the write. */
+  #writeServerFile(home: string, file: NonNullable<EngineCommand['mcpConfigFile']>): void {
+    const path = join(home, file.relativePath);
+    try {
+      writeFileSync(path, file.content, { encoding: 'utf8', mode: 0o600 });
+      chmodSync(path, 0o600);
+    } catch (error) {
+      throw new SessionStartError(`session home unavailable: ${home} (${errnoCode(error)})`, {
+        cause: error,
+      });
+    }
+  }
+
+  /**
+   * Removes the whole session home. A removal that throws is swallowed: a
+   * leftover directory is a smaller harm than a session whose end never reached
+   * its listener (invariant 1).
+   */
+  #removeHome(home: string): void {
+    try {
+      rmSync(home, { recursive: true, force: true });
+    } catch {
+      /* a leftover directory outranks a lost `onFinished` */
+    }
+  }
+
+  /**
+   * The caller's listener, with the home removed before its `onFinished` runs.
+   * `onEngineRef` is forwarded only if the caller has one, because the lifecycle
+   * asks no line for a ref nobody listens for.
+   */
+  #removingOnFinish(listener: SessionListener, home: string): SessionListener {
+    const forwarded: SessionListener = {
+      onOutput: (line) => listener.onOutput(line),
+      onFinished: (status, exitCode, detail) => {
+        this.#removeHome(home);
+        listener.onFinished(status, exitCode, detail);
+      },
+    };
+    if (listener.onEngineRef) forwarded.onEngineRef = (ref) => listener.onEngineRef?.(ref);
+    return forwarded;
   }
 
   /** `$COPILOT_HOME`, falling back to `~/.copilot` — the directory the CLI itself uses. */

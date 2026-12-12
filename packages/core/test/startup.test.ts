@@ -269,6 +269,8 @@ test(
       // for what kind of block a job carries and what explains it.
       // ...and t1974 with `0042_runner_tool_surface.sql` — the column pair that
       // carries a runner's tool-surface audit on its probe.
+      // ...and t1974 with `0042_runner_tool_surface.sql` — the column pair that
+      // carries a runner's tool-surface audit on its probe.
       assert.equal(
         first.readiness.migrationsApplied,
         42,

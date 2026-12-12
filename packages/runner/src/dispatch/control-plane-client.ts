@@ -30,6 +30,7 @@ import {
   decodeErrorBody,
   requestJson,
 } from '../controller/http-client.ts';
+import { assertProjectScoped } from './project-scoped-routes.ts';
 
 /**
  * The same route, scoped to one project — or untouched, when none was named
@@ -93,6 +94,19 @@ export interface DispatchControlPlaneClientOptions {
   token?: string;
   /** Deadline of every call. Default: {@link DEFAULT_REQUEST_TIMEOUT_MS}. */
   requestTimeoutMs?: number;
+  /**
+   * The project this client works (t1961).
+   *
+   * When it is defined, a call to a route that reads one project's partition
+   * (`PROJECT_SCOPED_READS`, and `POST /v1/jobs`) that does not carry exactly
+   * this project is refused with `UnscopedControlPlaneCallError` BEFORE any I/O.
+   * The server would answer such a call from the default project, which for any
+   * other project is somebody else's rows.
+   *
+   * Undefined keeps today's behaviour for every wiring that never named a
+   * project: nothing is checked.
+   */
+  projectId?: number;
   /** `fetch` implementation. Default: the global one. Test seam only. */
   doFetch?: typeof fetch;
 }
@@ -130,8 +144,13 @@ export function createDispatchControlPlaneClient(
    * out of the other client as an `ControlPlaneClientError`. That is exactly the
    * regression t156 had already fixed once, in the other file.
    */
-  return async <T>(route: string, method: string, body?: unknown): Promise<T> =>
-    await requestJson<T>({
+  return async <T>(route: string, method: string, body?: unknown): Promise<T> => {
+    // Before any I/O, and in the client itself rather than at each call site: a
+    // route built without its project is the bug nothing else makes fail (t1961).
+    if (options.projectId !== undefined) {
+      assertProjectScoped(options.projectId, method, route, body);
+    }
+    return await requestJson<T>({
       url: `${urlBase}${route}`,
       method,
       headers: headers(body !== undefined),
@@ -145,4 +164,5 @@ export function createDispatchControlPlaneClient(
           decodeErrorBody(text),
         ),
     });
+  };
 }

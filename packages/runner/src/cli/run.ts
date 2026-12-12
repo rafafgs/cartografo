@@ -1113,6 +1113,10 @@ export function createProjectController(parts: ProjectControllerParts): Controll
   const precedentsClient = createDispatchControlPlaneClient({
     urlBase: options.url,
     token: options.token,
+    // The project this controller serves: the resolver swallows a failed class
+    // read into an empty list, so a guard error would never be seen there and
+    // the project has to be passed here as well (t1961).
+    projectId,
     ...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
   });
 

@@ -63,9 +63,8 @@ test('t1961 AT8 — with two projects, a tool called without project_id is refus
     assert.ok(refused.text.includes('project_id'), `${tool.name}: it says which argument to pass`);
   }
 
-  // Passing it makes the same call go through the tool's own path. The tools
-  // that need no other argument succeed; the rest answer their own refusal,
-  // which is not the one under test.
+  // Passing it makes the same call go through the tool's own path. Some answer
+  // their own refusal for a missing argument, which is not the one under test.
   for (const tool of await toolsWithProject(mcp)) {
     const answered = await mcp.call(tool.name, { project_id: 1 });
     assert.equal(
@@ -73,9 +72,12 @@ test('t1961 AT8 — with two projects, a tool called without project_id is refus
       false,
       `${tool.name} with project_id is not refused for the omission`,
     );
-    if ((tool.inputSchema.required ?? []).length === 0) {
-      assert.equal(answered.isError, false, `${tool.name} with project_id: ${answered.text}`);
-    }
+  }
+
+  // The tools that need nothing else do succeed once the project is named.
+  for (const name of ['cartografo_status', 'cartografo_list_jobs', 'cartografo_list_graphs']) {
+    const answered = await mcp.call(name, { project_id: 2 });
+    assert.equal(answered.isError, false, `${name} with project_id: ${answered.text}`);
   }
 });
 

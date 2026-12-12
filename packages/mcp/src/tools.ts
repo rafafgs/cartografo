@@ -737,7 +737,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -785,7 +785,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -809,7 +809,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
         class: { type: 'string', description: 'Problem class; reads the version in force.' },
         graph_id: { type: 'string', description: 'Lineage id; reads the version in force.' },
         version_id: { type: 'string', description: 'An exact version id (sha256:…).' },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -828,7 +828,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
           type: 'boolean',
           description: 'Include each skill’s input and output schemas, its preconditions and its checks. Default false.',
         },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -850,7 +850,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
       type: 'object',
       properties: {
         execution_id: { type: 'integer', description: 'Only the jobs of this execution.' },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -875,7 +875,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
           type: 'boolean',
           description: 'Include the event log of this job. Default true.',
         },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['job_id'],
       additionalProperties: false,
@@ -917,7 +917,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -935,7 +935,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
       properties: {
         job_id: { type: 'integer', description: 'Only the sessions of this job.' },
         execution_id: { type: 'integer', description: 'Only the sessions of this execution.' },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -966,7 +966,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
           enum: ['end', 'start'],
           description: 'Which end to read from. Default "end".',
         },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['session_id'],
       additionalProperties: false,
@@ -1012,7 +1012,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
         },
         job_id: { type: 'integer', description: 'Only the requests of this job.' },
         execution_id: { type: 'integer', description: 'Only the requests of this execution.' },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -1059,7 +1059,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -1091,7 +1091,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -1105,7 +1105,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -1120,7 +1120,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
       type: 'object',
       properties: {
         job_id: { type: 'integer', description: 'Job id of the interview.' },
-        project_id: { type: 'integer', description: 'Project to scope the read to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the read to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['job_id'],
       additionalProperties: false,
@@ -1164,7 +1164,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
           description: 'Group this job with the others of one round.',
         },
         tier: { type: 'string', description: 'Tier of the job, when the graph uses tiers.' },
-        project_id: { type: 'integer', description: 'Project the job belongs to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project the job belongs to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['title'],
       additionalProperties: false,
@@ -1297,7 +1297,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
           description:
             'The whole graph document: problem_class, lineage, metadata, nodes, edges, initial_node, final_nodes.',
         },
-        project_id: { type: 'integer', description: 'Project to register it in. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to register it in. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['document'],
       additionalProperties: false,
@@ -1342,7 +1342,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
         worktrees_root: { type: 'string', description: 'Sibling directory, never inside workspace_root.' },
         engine: { type: 'string', description: 'Engine a paired runner dispatches through.' },
         allow_git_clone: { type: 'string', description: 'Whether the runner may clone a repository.' },
-        project_id: { type: 'integer', description: 'Project to write. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to write. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       additionalProperties: false,
     },
@@ -1369,7 +1369,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
       type: 'object',
       properties: {
         class: { type: 'string', description: "The bundle's problem class, from cartografo_list_examples." },
-        project_id: { type: 'integer', description: 'Project to scope the write to. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to scope the write to. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['class'],
       additionalProperties: false,
@@ -1390,7 +1390,7 @@ export const TOOLS: readonly Tool[] = Object.freeze([
       properties: {
         title: { type: 'string', description: 'One line naming the process being mapped.' },
         body: { type: 'string', description: 'How the process is done today, in full.' },
-        project_id: { type: 'integer', description: 'Project to start it in. Default 1.' },
+        project_id: { type: 'integer', description: 'Project to start it in. Required when the control plane holds more than one project; project 1 otherwise.' },
       },
       required: ['title', 'body'],
       additionalProperties: false,
@@ -1426,4 +1426,17 @@ const BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
  */
 export function findTool(name: string): Tool | undefined {
   return BY_NAME.get(name);
+}
+
+/**
+ * Whether a tool's published schema declares a `project_id` argument (t1961).
+ *
+ * Read off the schema rather than kept as a list, so a tool added later with a
+ * project argument is covered by the omission check without anybody editing it.
+ *
+ * @param tool The tool.
+ * @returns `true` when `inputSchema.properties` has `project_id`.
+ */
+export function takesProject(tool: Tool): boolean {
+  return Object.hasOwn(tool.inputSchema.properties, 'project_id');
 }

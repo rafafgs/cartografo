@@ -76,10 +76,12 @@ export interface SessionSpecConfig {
  * so "resuming" is always a fresh session that was told what happened
  * (`docs/formats/engine-adapter.md`, "Fora de escopo (v0)").
  *
- * The answered questions are fetched for every work and filtered down to this
- * one here rather than in the query: `GET /v1/input-requests` takes a `status`
- * and no work id, and inventing a filter the API does not have would be a
- * dispatch that quietly depends on a route nobody wrote.
+ * The answered questions are asked for in the dispatch's project and for this
+ * work alone (`status`, `job_id` and `project_id`, all three of them parameters
+ * the route has), and filtered by `job_id` again here as a second line of
+ * defence. The project is not optional: an absent one is the server's default,
+ * so a session of project 2 to 5 was handed project 1's answers, filtered by
+ * the id of another project's work, and the prompt never carried the block (t1961).
  *
  * @param call The dispatch's one control-plane client.
  * @param job The work being dispatched.
@@ -100,7 +102,7 @@ export async function buildSessionSpec(
   // `?status=` is a QUERY PARAMETER of the read side, which t226 translated: the
   // route maps `answered` back to the column's `respondida` at its own boundary.
   const { input_requests: questions } = await call<{ input_requests: Question[] }>(
-    '/v1/input-requests?status=answered',
+    withProject(`/v1/input-requests?status=answered&job_id=${String(job.id)}`, config.projectId),
     'GET',
   );
 

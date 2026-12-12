@@ -620,6 +620,20 @@ export class ApiClient {
     return classes;
   }
 
+  /**
+   * Every project the installation holds (`GET /v1/projects`).
+   *
+   * Used by the omission check of `callTool` (t1961): an absent `project_id` is
+   * project 1 on the server, which is only a safe answer while there is just one
+   * project to mean.
+   */
+  async listProjects(): Promise<{ id: number; name: string }[]> {
+    const { projects } = await this.#get<{ projects: { id: number; name: string }[] }>(
+      '/v1/projects',
+    );
+    return projects;
+  }
+
   /** Every lineage: the bases and the variants forked off them (D13). */
   async listGraphs(projectId?: number): Promise<GraphRow[]> {
     const { graphs } = await this.#get<{ graphs: GraphRow[] }>(

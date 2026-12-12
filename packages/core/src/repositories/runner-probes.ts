@@ -80,6 +80,26 @@ export type ProbeMcp =
       resolved_at: string | null;
     };
 
+/**
+ * The adapter's static tool-surface audit, or the fact that it cannot answer.
+ *
+ * Two shapes, like {@link ProbeMcp} and for the same reason, with more at
+ * stake: `{supported: false}` means UNKNOWN — no method, a failed call or an
+ * older runner — and must never be read as closed. The audit is a static claim
+ * about the adapter's mechanism, not a measurement of the installed CLI.
+ */
+export type ProbeToolSurface =
+  | { supported: false }
+  | {
+      supported: true;
+      closed: boolean;
+      mechanism: string;
+      closed_by: string[];
+      outside: McpServerRef[];
+      not_closed: string[];
+      reason: string | null;
+    };
+
 /** The two directories a runner was pointed at, as they really are on disk. */
 export interface ProbeWorkspace {
   working_dir: string;
@@ -103,6 +123,7 @@ export interface ProbeWorkspace {
 export interface ProbeReport {
   cli: ProbeCli;
   mcp: ProbeMcp;
+  tool_surface: ProbeToolSurface;
   workspace: ProbeWorkspace;
 }
 
@@ -131,6 +152,8 @@ interface ProbeRow {
   mcp_servers: string;
   mcp_origin: McpOrigin | null;
   mcp_resolved_at: string | null;
+  tool_surface_supported: number;
+  tool_surface: string | null;
   working_dir: string;
   working_dir_resolved: string;
   is_git_repo: number;
@@ -143,7 +166,8 @@ interface ProbeRow {
 
 const PROBE_COLUMNS =
   'runner_id, cli_available, cli_version, cli_authenticated, mcp_supported, mcp_servers,' +
-  ' mcp_origin, mcp_resolved_at, working_dir, working_dir_resolved, is_git_repo,' +
+  ' mcp_origin, mcp_resolved_at, tool_surface_supported, tool_surface,' +
+  ' working_dir, working_dir_resolved, is_git_repo,' +
   ' worktrees_root, worktrees_root_resolved, worktrees_root_exists, worktrees_root_writable,' +
   ' reported_at';
 
@@ -152,6 +176,25 @@ const RECHECK_COLUMNS = 'id, runner_id, requested_at, served_at';
 /** SQLite has no boolean; the column is an INTEGER and the wire is a boolean. */
 function asBoolean(value: number): boolean {
   return value !== 0;
+}
+
+/**
+ * The tool-surface half of a row. The JSON column is only parsed when the flag
+ * says there is an audit; an unsupported row publishes exactly
+ * `{supported: false}` and never what the column holds.
+ */
+function toToolSurface(row: ProbeRow): ProbeToolSurface {
+  if (!asBoolean(row.tool_surface_supported) || row.tool_surface === null) return { supported: false };
+  const audit = JSON.parse(row.tool_surface) as Omit<Extract<ProbeToolSurface, { supported: true }>, 'supported'>;
+  return {
+    supported: true,
+    closed: audit.closed,
+    mechanism: audit.mechanism,
+    closed_by: audit.closed_by,
+    outside: audit.outside,
+    not_closed: audit.not_closed,
+    reason: audit.reason,
+  };
 }
 
 /**
@@ -182,6 +225,7 @@ function toProbe(row: ProbeRow): RunnerProbe {
           resolved_at: row.mcp_resolved_at,
         }
       : { supported: false },
+    tool_surface: toToolSurface(row),
     workspace: {
       working_dir: row.working_dir,
       working_dir_resolved: row.working_dir_resolved,
@@ -215,12 +259,14 @@ export function reportRunnerProbe(
 ): RunnerProbe {
   const timestamp = now();
   const mcp = report.mcp;
+  const toolSurface = report.tool_surface;
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO runner_probe (${PROBE_COLUMNS})
        VALUES (@runner_id, @cli_available, @cli_version, @cli_authenticated, @mcp_supported,
-               @mcp_servers, @mcp_origin, @mcp_resolved_at, @working_dir, @working_dir_resolved,
+               @mcp_servers, @mcp_origin, @mcp_resolved_at, @tool_surface_supported,
+               @tool_surface, @working_dir, @working_dir_resolved,
                @is_git_repo, @worktrees_root, @worktrees_root_resolved, @worktrees_root_exists,
                @worktrees_root_writable, @reported_at)
        ON CONFLICT(runner_id) DO UPDATE SET
@@ -231,6 +277,8 @@ export function reportRunnerProbe(
          mcp_servers = excluded.mcp_servers,
          mcp_origin = excluded.mcp_origin,
          mcp_resolved_at = excluded.mcp_resolved_at,
+         tool_surface_supported = excluded.tool_surface_supported,
+         tool_surface = excluded.tool_surface,
          working_dir = excluded.working_dir,
          working_dir_resolved = excluded.working_dir_resolved,
          is_git_repo = excluded.is_git_repo,
@@ -251,6 +299,18 @@ export function reportRunnerProbe(
       mcp_servers: mcp.supported ? JSON.stringify(mcp.servers) : '[]',
       mcp_origin: mcp.supported ? mcp.origin : null,
       mcp_resolved_at: mcp.supported ? mcp.resolved_at : null,
+      tool_surface_supported: toolSurface.supported ? 1 : 0,
+      // `NULL` when unsupported: there is no payload, and the flag is what says so.
+      tool_surface: toolSurface.supported
+        ? JSON.stringify({
+            closed: toolSurface.closed,
+            mechanism: toolSurface.mechanism,
+            closed_by: toolSurface.closed_by,
+            outside: toolSurface.outside,
+            not_closed: toolSurface.not_closed,
+            reason: toolSurface.reason,
+          })
+        : null,
       working_dir: report.workspace.working_dir,
       working_dir_resolved: report.workspace.working_dir_resolved,
       is_git_repo: report.workspace.is_git_repo ? 1 : 0,

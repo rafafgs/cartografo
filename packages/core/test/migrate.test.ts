@@ -315,8 +315,8 @@ test('t235 AT — a fresh database speaks English in every name, CHECK and DEFAU
   const applied = migrate(db, REAL_MIGRATIONS_DIR);
   assert.equal(
     applied.length,
-    41,
-    'a fresh database applies the forty-one migrations of the package and nothing else',
+    42,
+    'a fresh database applies the forty-two migrations of the package and nothing else',
   );
 
   const objects = db
@@ -1142,8 +1142,8 @@ test('t491 AT7 — migration 0037 collapses one host\'s PID-suffixed rows withou
 
   assert.equal(
     counted(db, 'SELECT count(*) AS n FROM schema_migrations'),
-    41,
-    'a database taken all the way through carries the forty-one migrations of the package',
+    42,
+    'a database taken all the way through carries the forty-two migrations of the package',
   );
   assert.equal(
     counted(db, 'SELECT count(*) AS n FROM runner'),

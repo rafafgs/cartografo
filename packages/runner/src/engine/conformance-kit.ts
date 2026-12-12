@@ -181,6 +181,15 @@ export interface ReceivedByTheProcess {
 const isBlank = (value: unknown): boolean => typeof value !== 'string' || value.trim() === '';
 
 /**
+ * Throws a plain `Error` with the message. A function declaration (not a const
+ * arrow) so that TypeScript's control-flow analysis treats a call as the end of
+ * the path.
+ */
+function refuse(message: string): never {
+  throw new Error(message);
+}
+
+/**
  * C12's judgement: does this adapter show that every session it opens starts
  * with a closed MCP surface?
  *
@@ -203,9 +212,6 @@ export async function requireClosedToolSurface(
   options: { readonly noModelSession?: string } = {},
 ): Promise<void> {
   const engine = adapter.engineName;
-  const refuse = (message: string): never => {
-    throw new Error(message);
-  };
   if (typeof adapter.auditToolSurface !== 'function') {
     refuse(
       `C12: engine "${engine}" has no auditToolSurface — the method is not implemented, ` +
@@ -377,7 +383,7 @@ async function awaitRecord(recordPath: string, deadlineMs: number): Promise<Fake
     if (Date.now() >= limit) break;
     await sleep(25);
   }
-  return refuse(
+  return assert.fail(
     `the fake engine did not write a readable ${recordPath} within ${deadlineMs}ms ` +
       `(last failure: ${String(lastError)})`,
   );
@@ -455,7 +461,7 @@ async function requireProcessDead(pid: number, label: string, deadlineMs = 5_000
     if (!isProcessAlive(pid)) return;
     await sleep(25);
   }
-  refuse(`${label}: process ${pid} was still alive ${deadlineMs}ms after the end (orphan)`);
+  assert.fail(`${label}: process ${pid} was still alive ${deadlineMs}ms after the end (orphan)`);
 }
 
 /** Every legitimate channel through which the process may have received anything. */

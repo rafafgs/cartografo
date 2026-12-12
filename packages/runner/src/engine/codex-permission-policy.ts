@@ -53,7 +53,7 @@
  * built itself.
  */
 
-import type { SessionPermissions } from './types.ts';
+import type { SessionPermissions, SessionSpec } from './types.ts';
 
 /**
  * Prefix of every refusal for a policy this engine cannot express.
@@ -100,6 +100,19 @@ export const DOMAIN_SCOPED_NETWORK_REASON =
 export const CLOSED_WRITE_OPEN_NETWORK_REASON =
   'no codex sandbox mode combines closed writes with an open network — ' +
   'declare `escrita: ["**"]`, or `rede.permitido: false`';
+
+/**
+ * Refusal of a remote MCP server under a closed network (t1971).
+ *
+ * Names the servers (never their urls) and the two ways out. A stdio server is
+ * a local process and passes; only an `http` one needs the network.
+ */
+export function remoteServerReason(names: readonly string[]): string {
+  return (
+    `the http MCP server(s) ${names.map((name) => JSON.stringify(name)).join(', ')} need the ` +
+    'network, which this policy closes — declare `network.allowed: true`, or list stdio servers only'
+  );
+}
 
 /** What can be done with a declared policy. */
 export type CodexPermissionOutcome = 'pass-through' | 'enforce' | 'refuse';
@@ -180,11 +193,36 @@ function readNetwork(network: SessionPermissions['network']): Axis {
  *   declared none — which resolves to no flags and no refusals, the behaviour
  *   of every session opened before this field was read. That is what keeps the
  *   argv byte-identical to what it was for a spec that says nothing.
+ * @param mcpServers The servers the session lists (t1971): under a closed
+ *   network a remote one adds a refusal of its own, on top of the axes'.
  * @returns The flags to splice into the argv, or the reasons to refuse.
  */
 export function resolveCodexPermissions(
   permissions: SessionPermissions | undefined,
+  mcpServers?: SessionSpec['mcpServers'],
 ): CodexPermissionDecision {
+  const decision = resolvePermissionAxes(permissions);
+  const remote = closedNetworkRemoteServers(permissions, mcpServers);
+  if (remote.length === 0) return decision;
+  return {
+    outcome: 'refuse',
+    sandboxArgs: [],
+    refusals: [...decision.refusals, remoteServerReason(remote)],
+  };
+}
+
+/** The listed http servers a closed network cannot reach; empty when nothing is closed. */
+function closedNetworkRemoteServers(
+  permissions: SessionPermissions | undefined,
+  mcpServers: SessionSpec['mcpServers'],
+): string[] {
+  if (permissions === undefined || permissions.network.allowed) return [];
+  return (mcpServers ?? [])
+    .filter(({ connection }) => connection.transport === 'http')
+    .map(({ name }) => name);
+}
+
+function resolvePermissionAxes(permissions: SessionPermissions | undefined): CodexPermissionDecision {
   if (permissions === undefined) return PASS_THROUGH;
 
   const filesystem = readFilesystem(permissions.filesystem);

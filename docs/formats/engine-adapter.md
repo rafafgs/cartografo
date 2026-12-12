@@ -2036,10 +2036,60 @@ and the kit's C2, which verifies it by what the process received.
       also the built-in `Skill` tool, so it is deliberately not used. The audit
       does not check that the installed `claude` knows the flag; one that does not
       fails like any bad flag, on its own message.
-    - **codex, copilot and shell ignore `mcpServers`** and do not gain the audit
-      method. That is safe only because nothing populates the field (dispatch is
-      not touched); the ticket for the first populator must close that gap
-      before it lands.
+    - **copilot and shell ignore `mcpServers`** and do not gain the audit
+      method; **codex closes it too** (t1971, below). Ignoring is safe only
+      because nothing populates the field (dispatch is not touched); the ticket
+      for the first populator must close that gap before it lands.
+
+    **codex (2026-12-12; factory issue #106, t1971).** Measured on codex-cli
+    0.147.0 on a host that was not logged in, with a throwaway `CODEX_HOME` and
+    stdio servers whose command appends to a marker file. The servers are
+    spawned before the 401 on the model call, so no login and no model turn is
+    needed to see what is attached.
+
+    - **No narrower flag closes the surface** (measurement 2). `-c
+      'mcp_servers={}'` MERGES into the table, it does not replace it: the
+      operator's server is still spawned, and `codex mcp list --json -c
+      'mcp_servers={}'` still lists it.
+    - **`--ignore-user-config` closes it** (measurements 3 and 4): the user
+      server is not spawned, and neither is the server of a trusted project,
+      because the trust entry lives in the user config and goes with it. An
+      untrusted project is never read. The flag is on every session, right after
+      `--skip-git-repo-check`, with or without servers, permissions or model.
+    - **Listed servers are attached on top of it** with one `-c
+      mcp_servers.<name>=<inline table>` pair each, after the model and effort
+      and before `--`. A stdio table is `{command, args}` plus `env_vars` (names
+      only) when `env` is non-empty; an http table is `{url}` plus
+      `env_http_headers` (header name to environment variable name) when
+      `headers` is non-empty. The values travel in the child's environment, never
+      on the argv or stdin: a stdio env key under its own name, the j-th header of
+      the i-th server as `CARTOGRAFO_MCP_<i>_HEADER_<j>`. An `Authorization`
+      header travels the same way, measured. **A stdio `command` and its `args`
+      ARE on the argv** and visible in the process list (codex has no config
+      channel that survives `--ignore-user-config`): a credential belongs in `env`
+      or `headers`.
+    - **What the flag costs** (measurement 7). The operator's default `model` and
+      custom `model_provider` in `config.toml` are no longer read: with such a
+      provider the session goes to the default endpoint and ends with the engine's
+      own error. The product pins the model with `-m` and reads `CODEX_MODEL_*`
+      from the adapter's environment; set the model there.
+    - **Refusals, before the spawn.** `mcp servers invalid: ` for a blank,
+      repeated or malformed server name (`^[A-Za-z0-9_-]+$`), a stdio env key
+      outside `^[A-Za-z_][A-Za-z0-9_]*$`, a header name outside
+      `^[A-Za-z0-9_-]+$`, one env key given two different values (by two
+      servers, the adapter's environment or `envOverrides`), or listed servers
+      whose argv elements alone exceed the platform's inline limit; the message
+      names the offender and never a value, command, argument or url. Their bytes
+      count toward the inline decision, so a composition just under the limit
+      moves to stdin once servers are listed. An http server under
+      `network.allowed === false` is a permission refusal, as for claude-code;
+      the two ways out are `network.allowed: true` or stdio servers only.
+    - **The audit is a static claim**: `closed: true`, `closedBy:
+      ['--ignore-user-config']`, `notClosed: ['account apps and connectors',
+      'plugins', 'skills']`. The first two were not measured on a logged-in host
+      (measurement 9), so the audit does not claim them. `--ignore-user-config`
+      exists on `codex exec` and `codex review` only (measurement 8), so
+      discovery (`codex mcp list --json`) is unchanged and runs without it.
 
 **Rejected — a richer `SessionStatus`.** Codex and Claude Code both have
 quota/limit states of their own (the `Reconnecting... n/5` above is one of them).

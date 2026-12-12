@@ -26,6 +26,7 @@ import {
   buildCommand,
   buildEnvironment,
   CODEX_BINARY,
+  IGNORE_USER_CONFIG_FLAG,
   type EngineCommand,
 } from './codex-command.ts';
 import { PERMISSION_REFUSAL_PREFIX, resolveCodexPermissions } from './codex-permission-policy.ts';
@@ -48,6 +49,7 @@ import {
   type SessionListener,
   type SessionSpec,
   type SessionStatus,
+  type ToolSurfaceAudit,
 } from './types.ts';
 
 /** Wait between the SIGTERM and the SIGKILL. */
@@ -243,7 +245,7 @@ export class CodexAdapter implements EngineAdapter {
     // time, independently, to build the argv; the duplicated call is deliberate
     // and mirrors `command.ts`, so that neither module depends on the other
     // having already run.
-    const { refusals } = resolveCodexPermissions(spec.permissions);
+    const { refusals } = resolveCodexPermissions(spec.permissions, spec.mcpServers);
     if (refusals.length > 0) {
       throw new SessionStartError(`${PERMISSION_REFUSAL_PREFIX}${refusals.join('; ')}`);
     }
@@ -275,6 +277,36 @@ export class CodexAdapter implements EngineAdapter {
    */
   get liveSessionCount(): number {
     return this.#lifecycle.liveSessionCount;
+  }
+
+  /**
+   * Every session of this adapter starts with the operator's user configuration
+   * ignored and exactly the listed servers attached (t1971).
+   *
+   * Static, like the first adapter's: it reports what `buildCommand` ALWAYS
+   * assembles and spawns nothing, reads no file and does not check that the
+   * installed `codex` knows the flag (an older one fails like any bad flag, on
+   * its own message, at the start of a session).
+   *
+   * `notClosed` states what was NOT measured closed (row 9 of the header of
+   * `codex-command.ts`): account apps and connectors and installed plugins were
+   * not exercised on a logged-in host, and skills are not an MCP surface the
+   * flag claims. The audit claims no more than rows 3-4 measured.
+   *
+   * Fresh arrays on every call: the result is the caller's to mutate.
+   */
+  async auditToolSurface(): Promise<ToolSurfaceAudit> {
+    return {
+      engine: this.engineName,
+      closed: true,
+      mechanism:
+        '--ignore-user-config on every session, plus one -c mcp_servers.<name>=<table> ' +
+        'override per listed server: only the servers the session spec lists are attached',
+      closedBy: [IGNORE_USER_CONFIG_FLAG],
+      outside: [],
+      notClosed: ['account apps and connectors', 'plugins', 'skills'],
+      reason: null,
+    };
   }
 
   async getStatus(sessionId: string): Promise<SessionStatus> {

@@ -63,7 +63,7 @@ const HTTP: McpServerConnection = {
 };
 
 const CLOSED_NETWORK: SessionPermissions = {
-  filesystem: { read: [], write: ['**'] },
+  filesystem: { write: ['**'] },
   network: { allowed: false },
 };
 
@@ -105,7 +105,7 @@ test('AT9 — a closed network refuses a remote server, naming it and not its ur
   );
   assert.equal(resolveCodexPermissions(undefined, remote).refusals.length, 0);
 
-  const narrow: SessionPermissions = { ...CLOSED_NETWORK, filesystem: { read: [], write: ['src/**'] } };
+  const narrow: SessionPermissions = { ...CLOSED_NETWORK, filesystem: { write: ['src/**'] } };
   const both = resolveCodexPermissions(narrow, remote);
   assert.equal(both.refusals.length, 2);
   assert.ok(both.refusals.includes(NARROW_WRITE_SCOPE_REASON));
@@ -269,6 +269,9 @@ test('AT13 — the audit is the static claim of the ticket, with fresh arrays', 
     reason: null,
   });
 
+  const argv = buildCommand(spec()).args;
+  for (const flag of first.closedBy) assert.ok(argv.includes(flag), flag);
+
   (first.closedBy as string[]).push('x');
   (first.notClosed as string[]).length = 0;
   (first.outside as unknown[]).push({ name: 'x' });
@@ -276,9 +279,6 @@ test('AT13 — the audit is the static claim of the ticket, with fresh arrays', 
   assert.deepEqual(second.closedBy, ['--ignore-user-config']);
   assert.deepEqual(second.notClosed, ['account apps and connectors', 'plugins', 'skills']);
   assert.deepEqual(second.outside, []);
-
-  const argv = buildCommand(spec()).args;
-  for (const flag of first.closedBy) assert.ok(argv.includes(flag), flag);
 });
 
 // AT14 is `conformance.codex.test.ts`, run unchanged: it is not edited here.

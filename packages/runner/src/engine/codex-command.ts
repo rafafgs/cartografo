@@ -17,9 +17,37 @@
  * `codex exec` has NO system-prompt flag (`engine-adapter.md:122, 405`). Of the
  * three paths the document lists, this module takes the one the document itself
  * exports a function for.
+ *
+ * **The MCP surface is closed by `--ignore-user-config` (t1971, factory issue
+ * #106).** Measured on 2026-12-12 against codex-cli 0.147.0 on a host that was
+ * NOT logged in, with a throwaway `CODEX_HOME` and stdio servers whose command
+ * appends to a marker file (`codex exec --json --skip-git-repo-check -C <dir>
+ * <flags> -- hi`, stdin on `/dev/null`). The servers are spawned BEFORE the 401
+ * on the model call, so no login and no model turn is needed to see what is
+ * attached:
+ *
+ * | # | Flags | Result |
+ * |---|-------|--------|
+ * | 1 | none, the user `config.toml` has one server | the server is spawned |
+ * | 2 | `-c 'mcp_servers={}'` | the server is STILL spawned: an override MERGES into the table, it does not replace it (`codex mcp list --json -c 'mcp_servers={}'` still lists it; `-c mcp_servers.<name>.enabled=false` disables one named entry only) |
+ * | 3 | `--ignore-user-config` | the server is NOT spawned |
+ * | 4 | a project `.codex/config.toml` with a server, the project trusted by an entry in the user config | no flag: spawned. `-c 'mcp_servers={}'`: spawned. `--ignore-user-config`: NOT spawned (the trust entry goes with the user config). An untrusted project is not read at all |
+ * | 5 | `--ignore-user-config -c 'mcp_servers.listed={command="node",args=[...],env_vars=["TOK"]}'`, `TOK` only in the process environment | exactly that server is attached and it saw the value of `TOK`; the value never appeared on the argv |
+ * | 6 | `--ignore-user-config -c 'mcp_servers.web={url="http://127.0.0.1:<port>/mcp",env_http_headers={"X-Api"="HDR_VAL"},bearer_token_env_var="BEARER_VAL"}'` | a local HTTP server received `X-Api` with the value of `HDR_VAL` and `Authorization: Bearer <BEARER_VAL>`; the values were only in the process environment |
+ * | 7 | what `--ignore-user-config` drops | with `model` and `model_provider` plus a `[model_providers.*]` pointing at a local endpoint in `config.toml`: without the flag the session used that model and hit that endpoint (20 requests); with the flag, 0 hits, the requests went to `api.openai.com/v1/responses`. The operator's custom provider and default model are NOT carried over. The product pins its model with `-m`, the effort with `-c` and the sandbox with `-s`, all CLI layers, and reads `CODEX_MODEL_*` from the adapter's own environment, so none of those depends on the file |
+ * | 8 | where the flag exists | `--ignore-user-config` is an option of `codex exec` and `codex review` only; `codex mcp list` and the root command reject it, so discovery (`codex mcp list --json`) cannot run with it |
+ * | 9 | NOT measured | whether account-level apps and connectors (feature `apps`, stable and on by default) and installed plugins attach on a logged-in host. The audit names them as not closed instead of claiming them. `--ignore-user-config` keeps `auth` from `CODEX_HOME` according to `codex exec --help`; that could not be exercised on a logged-out host |
+ *
+ * Row 2 is why the narrower flag does not exist; rows 3-4 are why this one
+ * does; rows 5-6 are how a listed server is attached on top of it
+ * (`codex-mcp-config.ts`), with credentials carried by environment variable
+ * NAMES. Measured too (t1971, AT15): a header named `Authorization` travels
+ * through `env_http_headers` like any other, with the whole value as given
+ * (`Bearer <token>`), so no `bearer_token_env_var` special case exists.
  */
 
 import { resolveCapabilityPin } from './capability.ts';
+import { mcpServerEnvironment, renderMcpServers } from './codex-mcp-config.ts';
 import { resolveCodexPermissions } from './codex-permission-policy.ts';
 import { composeSingleArgument, type SessionSpec } from './types.ts';
 
@@ -72,6 +100,16 @@ export const MODEL_FLAG = '-m';
  */
 export const EFFORT_CONFIG_FLAG = '-c';
 export const EFFORT_CONFIG_KEY = 'model_reasoning_effort';
+
+/**
+ * The flag that closes the MCP surface of a session (t1971, factory issue #106).
+ *
+ * `codex exec --ignore-user-config`: "do not load `$CODEX_HOME/config.toml`".
+ * It goes on EVERY session, with or without servers, permissions or model: a
+ * conditional would be a path where the operator's own `mcp_servers` reach a
+ * session whose skill never asked for them. See the measurements in the header.
+ */
+export const IGNORE_USER_CONFIG_FLAG = '--ignore-user-config';
 
 /** What this adapter calls itself in a capability refusal: its `engineName`. */
 const CODEX_ENGINE_NAME = 'codex';
@@ -165,6 +203,14 @@ export interface EngineCommand {
  *   not git repositories (`conformance-kit.ts:148-161` initializes none) and
  *   the flag is harmless against a real worktree. One code path, not two — a
  *   conditional would be a branch nothing in CI ever exercises.
+ * - **`--ignore-user-config` goes unconditionally, right after
+ *   `--skip-git-repo-check`** (t1971). It is the only measured way to keep the
+ *   operator's `mcp_servers` (and a trusted project's) out of a session; the
+ *   listed servers are then attached with `-c mcp_servers.<name>=<table>`
+ *   overrides and their secrets travel in the environment, never the argv
+ *   ({@link buildEnvironment}). Its price is that the operator's default
+ *   `model` and custom `model_provider` are not read either: set the model with
+ *   `CODEX_MODEL_*`.
  * - **The composition is `composeSingleArgument`, the specification's own
  *   function** for "engine with no native system prompt: the adapter
  *   concatenates internally" (`engine-adapter.md:129-136`). Rewriting the
@@ -205,16 +251,29 @@ export function buildCommand(
   platform: NodeJS.Platform = process.platform,
 ): EngineCommand {
   const { model, effort } = resolveModelAndEffort(spec, env);
-  const { sandboxArgs } = resolveCodexPermissions(spec.permissions);
+  const { sandboxArgs } = resolveCodexPermissions(spec.permissions, spec.mcpServers);
   const composed = composeSingleArgument(spec);
+  const servers = renderMcpServers(spec.mcpServers, {
+    env,
+    envOverrides: spec.envOverrides,
+    limitBytes: argvInlineLimitBytes(platform),
+  });
+  // The servers' elements ride the argv whatever happens to the composition,
+  // so their bytes are part of what the platform's ceiling has to hold.
   const inline =
-    Buffer.byteLength(spec.instructions, 'utf8') + Buffer.byteLength(spec.prompt, 'utf8') <
+    Buffer.byteLength(spec.instructions, 'utf8') +
+      Buffer.byteLength(spec.prompt, 'utf8') +
+      servers.bytes <
     argvInlineLimitBytes(platform);
 
   const args = [
     CODEX_SUBCOMMAND,
     '--json',
     '--skip-git-repo-check',
+    // Always, right after the flag it sits beside: nothing the operator keeps in
+    // `$CODEX_HOME/config.toml` (or in a trusted project that file vouches for)
+    // reaches a session the product did not configure itself.
+    IGNORE_USER_CONFIG_FLAG,
     // Before `-C`: the tier and its override configure the sandbox the
     // working root will live inside, and reading the argv in that order is
     // how a person checks it against `codex exec --help`. Absent policy,
@@ -229,6 +288,9 @@ export function buildCommand(
     ...(model === undefined ? [] : [MODEL_FLAG, model]),
     // Only a capability brings an effort, right after the model it belongs to.
     ...(effort === undefined ? [] : [EFFORT_CONFIG_FLAG, `${EFFORT_CONFIG_KEY}="${effort}"`]),
+    // The listed servers: one `-c` pair each, and `-c` takes exactly one value,
+    // so nothing before `--` is swallowed.
+    ...servers.args,
     // Above the limit the two go away together, and the marker goes with the
     // positional it guards: there is nothing left after it to be misread.
     ...(inline ? [END_OF_OPTIONS, composed] : []),
@@ -287,10 +349,16 @@ function resolveModelAndEffort(
  *
  * `envOverrides` is opaque by the interface's own definition ("what the keys
  * mean is the engine's business"), so nothing is interpreted here — only merged.
+ * The values of the listed MCP servers (t1971) are merged too: see
+ * `codex-mcp-config.ts`.
  */
 export function buildEnvironment(
   spec: SessionSpec,
   base: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  return { ...base, ...spec.envOverrides };
+  // The listed servers' values sit between the base and the overrides: a stdio
+  // key is forwarded by codex under its own name, a header value is read from
+  // `CARTOGRAFO_MCP_<i>_HEADER_<j>`. `buildCommand` already refused a key the
+  // other layers disagree about, so the order only matters for equal values.
+  return { ...base, ...mcpServerEnvironment(spec.mcpServers), ...spec.envOverrides };
 }

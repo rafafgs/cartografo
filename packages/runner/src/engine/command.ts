@@ -199,6 +199,36 @@ export const SYSTEM_PROMPT_FILE_NAME = '.cartografo-system-prompt';
 /** The flag that reads the system prompt from a file instead of from the argv. */
 export const SYSTEM_PROMPT_FILE_FLAG = '--system-prompt-file';
 
+/**
+ * The flag that names the MCP configuration of one session (t1970).
+ *
+ * `--mcp-config <configs...>` is VARIADIC, like `--disallowedTools`: it takes
+ * every following token until the next flag. It is therefore always assembled
+ * with exactly one value and immediately followed by {@link STRICT_MCP_CONFIG_FLAG},
+ * which closes it, and it comes before the denied list so that it cannot
+ * swallow it.
+ */
+export const MCP_CONFIG_FLAG = '--mcp-config';
+
+/**
+ * The flag that makes `--mcp-config` the ONLY source of MCP servers (t1970).
+ *
+ * Measured on claude 2.1.341: without it a session also receives the account's
+ * connectors and the user-scope, project (`.mcp.json`) and plugin servers.
+ * With it, and an empty config, the session has no MCP tool at all.
+ */
+export const STRICT_MCP_CONFIG_FLAG = '--strict-mcp-config';
+
+/**
+ * Name of the file a non-empty server list travels in, under `spec.workingDir`.
+ *
+ * The list can carry credentials (a server's `env`, an http server's `headers`),
+ * and an argv is readable by every process on the machine through `ps`. So a
+ * non-empty list never goes on the argv: only this relative path does, and the
+ * file is written 0600 and removed when the session ends.
+ */
+export const MCP_CONFIG_FILE_NAME = '.cartografo-mcp-config.json';
+
 /** A command ready for `spawn`, with no shell in between. */
 export interface EngineCommand {
   readonly command: string;
@@ -214,6 +244,13 @@ export interface EngineCommand {
    * removes when the session ends. Absent on every path but the oversized one.
    */
   readonly ephemeralFile?: { readonly relativePath: string; readonly content: string };
+  /**
+   * The MCP server list of the session, when it names any (t1970). Written like
+   * {@link EngineCommand.ephemeralFile} (0600, under `spec.workingDir`, removed
+   * on every terminal path) and kept apart from it so that field keeps meaning
+   * the system prompt and nothing else. Absent for an empty list.
+   */
+  readonly mcpConfigFile?: { readonly relativePath: string; readonly content: string };
 }
 
 /** The permission mode in force: the environment variable, or the default. */

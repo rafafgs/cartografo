@@ -218,6 +218,22 @@ export interface SessionSpec {
     readonly argv: readonly string[];
     readonly envAllowlist?: readonly string[];
   };
+
+  /**
+   * The MCP servers this session is allowed to reach, by name (t1970).
+   *
+   * A closed list: absent or empty means NO server, and an engine that can close
+   * its surface does so, so that nothing the machine attaches by itself (account
+   * connectors, user, project or plugin servers) reaches the session unless the
+   * product decided so. Names must be unique and non-blank.
+   *
+   * Only the `claude-code` adapter reads it today. The others ignore it, which is
+   * safe only while nothing populates it.
+   */
+  readonly mcpServers?: readonly {
+    readonly name: string;
+    readonly connection: McpServerConnection;
+  }[];
 }
 
 /**

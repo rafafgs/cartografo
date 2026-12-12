@@ -148,7 +148,9 @@ test('AT10 — a remote server under a closed network is refused before any comm
           permissions: { filesystem: { write: ['**'] }, network: { allowed: false } },
           mcpServers: [{ name: 'remote-one', connection: HTTP }],
         }),
-        listener(),
+        // Never settled: a refused session has no end to wait for, so the
+        // deadline-bearing `listener()` would reject unhandled 15s later.
+        { onOutput: () => undefined, onFinished: () => undefined },
       ),
       (error: unknown) => {
         assert.ok(error instanceof SessionStartError);

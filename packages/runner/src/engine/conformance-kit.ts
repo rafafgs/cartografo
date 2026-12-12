@@ -1,5 +1,5 @@
 /**
- * EngineAdapter conformance kit — the ten C1–C10 cases of the table in
+ * EngineAdapter conformance kit — the twelve cases C1–C12 of the table in
  * `docs/formats/engine-adapter.md`, as `node:test` tests parameterized by any
  * implementation of the interface.
  *
@@ -131,7 +131,7 @@ export interface KitOptions {
   readonly deadlineMs?: number;
   /**
    * Cases this engine's own contract makes meaningless, keyed `C1`…`C11`, each
-   * with the reason (t332).
+   * with the reason (t332). C12 cannot be listed: `runConformanceKit` refuses it.
    *
    * It exists because the kit stopped certifying only agent CLIs. C2 asks
    * whether `instructions` and `prompt` reached the process, and on an engine
@@ -159,6 +159,111 @@ export interface KitOptions {
    * loaded machine to prove it on.
    */
   readonly slowBoot?: { readonly delayMs: number; readonly cases: readonly string[] };
+  /**
+   * The one stated reason this engine runs no model session (t1973, C12).
+   *
+   * C12 requires a closed tool surface whose `closedBy` is evidenced in what the
+   * process received. An engine that runs a declared command attaches no tool
+   * and no MCP client, so it has no switch to evidence: it answers `closed: true`
+   * with an empty `closedBy`, and this reason is what lets C12 accept that. It
+   * does not waive anything else — a non-empty `closedBy` is still evidenced
+   * entry by entry — and a blank string counts as absent.
+   */
+  readonly noModelSession?: string;
+}
+
+/** What `requireClosedToolSurface` reads of a session: the argv and the whole environment. */
+export interface ReceivedByTheProcess {
+  readonly argv: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+}
+
+const isBlank = (value: unknown): boolean => typeof value !== 'string' || value.trim() === '';
+
+/**
+ * C12's judgement: does this adapter show that every session it opens starts
+ * with a closed MCP surface?
+ *
+ * Calls `auditToolSurface()` once and throws an `Error` starting `C12:` for each
+ * failure; it never returns a verdict and never skips. The audit is a static
+ * claim, so what this certifies is that the claim is well formed and evidenced
+ * (each `closedBy` entry is an argv element, `<entry>=...`, or an environment
+ * variable name in what the fake engine recorded) — not that it is exhaustive,
+ * and not that the installed CLI honours it.
+ *
+ * It names no flag, no variable and no engine: those come from the audit.
+ *
+ * @param adapter The adapter under test.
+ * @param received The argv and environment the fake engine recorded.
+ * @param options `noModelSession`: the stated reason an empty `closedBy` is fine.
+ */
+export async function requireClosedToolSurface(
+  adapter: EngineAdapter,
+  received: ReceivedByTheProcess,
+  options: { readonly noModelSession?: string } = {},
+): Promise<void> {
+  const engine = adapter.engineName;
+  const refuse = (message: string): never => {
+    throw new Error(message);
+  };
+  if (typeof adapter.auditToolSurface !== 'function') {
+    refuse(
+      `C12: engine "${engine}" has no auditToolSurface — the method is not implemented, ` +
+        'and an absent method is not a closed surface',
+    );
+  }
+
+  let audit: unknown;
+  try {
+    audit = await adapter.auditToolSurface();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    refuse(`C12: engine "${engine}": auditToolSurface rejected: ${message}`);
+  }
+
+  const fail = (field: string, why: string): never =>
+    refuse(`C12: engine "${engine}": audit field "${field}" ${why}`);
+  const record = (audit ?? {}) as Record<string, unknown>;
+
+  if (record.engine !== engine) {
+    fail('engine', `is ${JSON.stringify(record.engine)}, expected "${engine}" (the adapter's engineName)`);
+  }
+  if (record.closed !== true) {
+    fail('closed', 'is not true: an adapter that says its tool surface is open is not certified');
+  }
+  if (isBlank(record.mechanism)) fail('mechanism', 'is not a non-blank string');
+  const closedBy = record.closedBy;
+  if (!Array.isArray(closedBy) || closedBy.some((entry) => isBlank(entry))) {
+    fail('closedBy', 'is not an array of non-blank strings');
+  }
+  if (!Array.isArray(record.outside) || record.outside.length !== 0) {
+    fail('outside', 'is not an empty array: a closed surface has no server outside it');
+  }
+  if (!Array.isArray(record.notClosed) || record.notClosed.some((k) => typeof k !== 'string')) {
+    fail('notClosed', 'is not an array of strings');
+  }
+  if (record.reason !== null) fail('reason', 'is not null although the surface is closed');
+
+  const entries = closedBy as string[];
+  if (entries.length === 0) {
+    if (isBlank(options.noModelSession)) {
+      refuse(
+        `C12: engine "${engine}": audit field "closedBy" is empty and no noModelSession reason ` +
+          'was stated — an empty closedBy is accepted only for an engine that runs no model session',
+      );
+    }
+    return;
+  }
+  for (const entry of entries) {
+    const inArgv = received.argv.some((arg) => arg === entry || arg.startsWith(`${entry}=`));
+    const inEnv = Object.prototype.hasOwnProperty.call(received.env, entry);
+    if (!inArgv && !inEnv) {
+      refuse(
+        `C12: engine "${engine}" declares closedBy "${entry}", but it is neither an argv element ` +
+          'nor an environment variable name in what its session received',
+      );
+    }
+  }
 }
 
 /** One outcome, as the collector saw it — with the instant it landed (C9). */
@@ -272,7 +377,7 @@ async function awaitRecord(recordPath: string, deadlineMs: number): Promise<Fake
     if (Date.now() >= limit) break;
     await sleep(25);
   }
-  return assert.fail(
+  return refuse(
     `the fake engine did not write a readable ${recordPath} within ${deadlineMs}ms ` +
       `(last failure: ${String(lastError)})`,
   );
@@ -350,7 +455,7 @@ async function requireProcessDead(pid: number, label: string, deadlineMs = 5_000
     if (!isProcessAlive(pid)) return;
     await sleep(25);
   }
-  assert.fail(`${label}: process ${pid} was still alive ${deadlineMs}ms after the end (orphan)`);
+  refuse(`${label}: process ${pid} was still alive ${deadlineMs}ms after the end (orphan)`);
 }
 
 /** Every legitimate channel through which the process may have received anything. */
@@ -382,7 +487,7 @@ const OVERSIZED_INSTRUCTIONS_BYTES = 200 * 1024;
 const OVERSIZED_PROMPT_BYTES = 100 * 1024;
 
 /**
- * Registers the eleven conformance cases against an adapter.
+ * Registers the twelve conformance cases against an adapter.
  *
  * @param makeAdapter Factory returning a NEW adapter (clean state), already
  *   seamed to run `fakeEnginePath` in place of the real binary.
@@ -394,6 +499,13 @@ export function runConformanceKit(
   fakeEnginePath: string,
   options: KitOptions = {},
 ): void {
+  if (options.skip !== undefined && Object.prototype.hasOwnProperty.call(options.skip, 'C12')) {
+    throw new Error(
+      'C12 (closed tool surface) cannot be skipped: it is the case that makes the tool-surface ' +
+        'audit mandatory, and an exemption by one line would make it optional again. An engine ' +
+        'that runs no model session states it with `noModelSession` instead.',
+    );
+  }
   const deadline = options.deadlineMs ?? DEFAULT_DEADLINE_MS;
   const newAdapter = (): EngineAdapter => makeAdapter(fakeEnginePath);
 
@@ -1140,6 +1252,42 @@ export function runConformanceKit(
           !argv.includes(prompt) && !argv.includes(instructions),
           'C11: the oversized content is still in the argv — it fits on this ' +
             'machine and will not fit on the next one',
+        );
+      } finally {
+        scenario.cleanup();
+      }
+    });
+
+    kitTest('C12 — closed tool surface', async () => {
+      // The audit is a static claim; this case holds it against what a real
+      // session of this adapter put in front of the process. The spec lists no
+      // `mcpServers` on purpose: the surface has to be closed when nobody asked
+      // for anything to be attached.
+      const scenario = buildScenario();
+      const collector = new Collector();
+      const adapter = newAdapter();
+
+      const spec: SessionSpec = {
+        workingDir: scenario.workingDir,
+        instructions: 'node instructions',
+        prompt: 'the work of this turn',
+        timeoutSeconds: 30,
+        envOverrides: {
+          FAKE_ENGINE_RECORD: scenario.recordPath,
+          FAKE_ENGINE_EXIT_CODE: '0',
+        },
+      };
+
+      try {
+        await adapter.startSession(spec, collector);
+        const end = await collector.awaitEnd('C12', deadline);
+        assert.equal(end.status, 'completed', 'C12: the session did not run to a clean end');
+
+        const record = await scenario.readRecord();
+        await requireClosedToolSurface(
+          adapter,
+          { argv: record.argv, env: record.env },
+          options.noModelSession === undefined ? {} : { noModelSession: options.noModelSession },
         );
       } finally {
         scenario.cleanup();

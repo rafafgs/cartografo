@@ -25,7 +25,7 @@
  * English per the project's language convention.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { runConformanceKit } from '../../src/engine/conformance-kit.ts';
@@ -37,6 +37,7 @@ import type {
   SessionListener,
   SessionSpec,
   SessionStatus,
+  ToolSurfaceAudit,
 } from '../../src/engine/types.ts';
 
 /**
@@ -110,6 +111,14 @@ class NonKillingAdapter implements EngineAdapter {
   }
 
   /**
+   * Forwarded, so C12 (which cannot be skipped) judges the wrapped adapter and
+   * not this wrapper's missing method: the harness exists to fail C4 alone.
+   */
+  async auditToolSurface(): Promise<ToolSurfaceAudit> {
+    return await this.#inner.auditToolSurface!();
+  }
+
+  /**
    * Copies the fake engine's pids somewhere `scenario.cleanup()` cannot reach.
    *
    * Awaited inside `startSession` rather than left running in the background, so
@@ -120,6 +129,9 @@ class NonKillingAdapter implements EngineAdapter {
     const recordPath = spec.envOverrides?.FAKE_ENGINE_RECORD;
     const sideChannel = process.env[SIDE_CHANNEL_ENV];
     if (recordPath === undefined || sideChannel === undefined) return;
+    // First write wins: C4 publishes the pids that must be reaped, and C12's
+    // session, which runs after it and exits by itself, must not overwrite them.
+    if (existsSync(sideChannel)) return;
 
     const limit = Date.now() + SIDECAR_DEADLINE_MS;
     while (Date.now() < limit) {
@@ -143,7 +155,7 @@ class NonKillingAdapter implements EngineAdapter {
 }
 
 /**
- * Only C4 is driven; the other ten are exempted WITH their reason, which is the
+ * Only C4 is driven (plus C12, which cannot be exempted); the other ten are exempted WITH their reason, which is the
  * kit's own contract for an absent case (`KitOptions.skip`).
  */
 const ONLY_C4_IS_DRIVEN =
@@ -173,5 +185,8 @@ runConformanceKit(
       C10: ONLY_C4_IS_DRIVEN,
       C11: ONLY_C4_IS_DRIVEN,
     },
+    // C12 cannot be skipped, and the wrapped ShellAdapter runs no model session.
+    noModelSession:
+      'the wrapped ShellAdapter runs a declared command and no model session, so it attaches no tool and no MCP client',
   },
 );

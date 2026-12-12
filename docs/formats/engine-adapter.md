@@ -7,7 +7,7 @@
 > `packages/runner/src/engine/codex-adapter.ts`, each certified by the
 > kit's cases against the fake engine — seven at the freeze, nine since the
 > inactivity watchdog added C9, ten since session continuation added C10
->, eleven since a prompt too big for the argv added C11.
+>, eleven since a prompt too big for the argv added C11, twelve since a closed tool surface added C12.
 >
 > **A third adapter changed nothing.** `packages/runner/src/engine/copilot-adapter.ts`
 > (t675, GitHub Copilot CLI) implements this interface as written and passes the
@@ -1096,6 +1096,7 @@ keeps arriving when there is too much content to fit where it usually goes.
 | **C9 — inactivity** | The fake engine emits a beat every `silenceSeconds / 2`, crossing two whole windows, and then goes quiet forever without exiting; a long `timeoutSeconds`, so that the wall clock never fires on its own account. | `onFinished("timed_out", null, {timeoutReason: "silence"})` exactly once, inside a `silenceSeconds` window counted from the LAST beat — never from the start of the session, which is what a watchdog with no rearm would do. Every beat reached `onOutput` before that. No orphan. A `cancel()` afterwards is a silent no-op. |
 | **C10 — session continuation** | One session, and then another with `resumeFrom` holding the `engineRef` the first reported, in the SAME `workingDir`. The case reads `capabilities().hasResume` and demands the corresponding outcome — it never hard-codes which adapter is running. | Declaring `hasResume`: the ref reaches the **process** by some legitimate path (C2's discipline — inspecting the `SessionSpec` would test the test), the continued session completes, and the local handle is ANOTHER one, because the ref belongs to the engine and the handle to the adapter. Not declaring it: `startSession` rejects with `SessionStartError` **before the spawn** — no process, no sidecar, no `onFinished`. |
 | **C11 — a prompt too big for the argv** | `instructions` + `prompt` summing ~300 KB, with a short, unique marker inside the `prompt`. The size is chosen to pass both real operating-system ceilings at once: 128 KiB per argument on Linux (`MAX_ARG_STRLEN`) and the whole argv+envp block on macOS (`ARG_MAX`). | The session reaches a terminal status with no spawn failure — the failure mode here is the `spawn` dying with `E2BIG` before there is a session to report anything at all. The marker reaches the **process** by some legitimate path (C2's discipline, and the same four paths), and the content is **not** in the `argv`: an adapter that merely fitted inside the CI machine's ceiling would pass the case and break on the next machine. Which channel it uses is the adapter's decision, and the case demands none. |
+| **C12 — closed tool surface** | One session whose spec lists no `mcpServers`, run against the fake engine with its record on and exit code 0. The case waits for the end with the kit's usual deadline, requires `completed`, reads the record, and calls `requireClosedToolSurface` with the recorded argv and environment. | `adapter.auditToolSurface()` exists (an absent method is a failure, never a skip) and answers the declared shape: `engine` equals `engineName`, `closed` is exactly `true`, `mechanism` is non-blank, `closedBy` is an array of non-blank strings, `outside` is empty, `notClosed` is an array of strings, `reason` is `null`. Every `closedBy` entry is evidenced in what the process received: an argv element equal to it (or starting `<entry>=`), or an environment variable name equal to it. An empty `closedBy` passes only with `KitOptions.noModelSession`, the stated reason that the engine runs no model session. C12 cannot be listed in `KitOptions.skip`: `runConformanceKit` throws. |
 
 Notes on running it:
 
@@ -1109,6 +1110,53 @@ Notes on running it:
 - **Asynchronous, with a deadline.** Every case waits for a terminal status with
   a limit of its own and fails with an explicit message when it runs out; no
   fixed `sleep`.
+
+### The closed tool surface
+
+A session must start with the MCP servers its spec lists and no others. Without
+that, the operator's account connectors and user-scope servers attach to every
+node (measured: 110 tools, 82 of them MCP, on a headless `claude` session; item
+18 of the growth list). The pieces, in the order a consumer meets them:
+
+- **`SessionSpec.mcpServers`** is a closed list. Absent or empty means none; a
+  listed server is attached on top of the closure, and nothing else is.
+- **`auditToolSurface?(): Promise<ToolSurfaceAudit>`** is the adapter's static
+  claim about that closure. The shape is `{ engine, closed, mechanism, closedBy,
+  outside, notClosed, reason }`: `closed` says every session this adapter opens
+  starts closed; `mechanism` says how, in words; `closedBy` lists the engine's
+  own switches (argv flags or environment variables); `outside` lists servers
+  known to be outside the closure and is empty when `closed`; `notClosed` lists
+  the kinds of surface the mechanism was NOT measured to remove; `reason` is
+  `null` when closed. The method is optional on the interface, and an absent
+  method is never `closed: true`.
+- **What each engine measured**, citing the sections above rather than
+  repeating them:
+
+  | Engine | Closed by | Not closed |
+  |---|---|---|
+  | claude-code | `--mcp-config` plus `--strict-mcp-config`: 110 tools to 25, none MCP (item 18) | skills, slash commands, plugins, agents |
+  | codex | `--ignore-user-config` on every session, listed servers added with `-c mcp_servers.<name>=…` (item 18, codex) | account apps and connectors, plugins, skills |
+  | copilot | an empty per-session `COPILOT_HOME`, plus `--disable-builtin-mcps`; listed servers by `--additional-mcp-config` ("MCP servers: what was measured") | skills, agents, hooks |
+  | shell | nothing to close: it runs the declared command and no model session | the declared command itself |
+
+- **C12 certifies the claim, not the engine.** The case judges the audit against
+  what the fake engine recorded, over two evidence channels: each `closedBy`
+  entry must be an argv element (equal to the entry, or starting `<entry>=`) or
+  the name of an environment variable the process received. Copilot is why the
+  second channel exists: its closure is `COPILOT_HOME`, which the adapter sets in
+  the environment, not on the argv. The kit names no flag and no variable: they
+  come only from the audit under test.
+- **The `noModelSession` exemption.** An engine with no model session has no
+  switch to evidence, so it answers `closed: true` with an empty `closedBy`, and
+  the kit accepts that only when `KitOptions.noModelSession` carries the stated
+  reason (a blank string counts as absent). The reason does not waive anything
+  else: a non-empty `closedBy` is still evidenced entry by entry. Shell is the
+  one engine that uses it.
+- **What C12 does not do.** It does not prove the installed CLI honours the flag
+  (each adapter's real-system test does that), does not check that `notClosed` is
+  complete or that `mechanism` is true, and does not close skills, slash
+  commands, plugins, agents or hooks. C12 cannot be skipped: an exemption by one
+  line in `KitOptions.skip` would make the audit optional again.
 
 ## Feasibility: a second CLI
 
@@ -1784,7 +1832,7 @@ and the kit's C2, which verifies it by what the process received.
       closing it is the OS sandbox this document has kept out of scope since v0
       for every engine.
 
-    **The kit certifies nine of eleven cases** (`conformance.shell.test.ts`), and
+    **The kit certifies ten of twelve cases** (`conformance.shell.test.ts`), and
     the two exemptions are declared through a new `KitOptions.skip`, which
     reports them as skipped WITH the reason instead of silently shortening the
     list. C2 asks whether `instructions` and `prompt` reached the process, and
@@ -1793,7 +1841,9 @@ and the kit's C2, which verifies it by what the process received.
     vocabulary: the declared argv reaches `spawn` byte for byte, with no shell
     and no quoting layer. C11 (oversized content in the argv) is out of scope:
     the ceiling is real, the first known consumers are dates and file paths, and
-    dodging it is a ticket of its own.
+    dodging it is a ticket of its own. C12 (a closed tool surface, t1973) runs
+    with the other new option, `KitOptions.noModelSession`, the stated reason
+    that this engine runs no model session; it cannot be skipped.
 
     **And this is the third copy of the process lifecycle.** The duplication was
     a recorded decision at two adapters — no evidence yet of the right shape for
@@ -2062,15 +2112,19 @@ and the kit's C2, which verifies it by what the process received.
       also the built-in `Skill` tool, so it is deliberately not used. The audit
       does not check that the installed `claude` knows the flag; one that does not
       fails like any bad flag, on its own message.
-    - **shell ignores `mcpServers`** and does not gain the audit method.
-      That is safe only because nothing populates the field (dispatch is not
-      touched); the ticket for the first populator must close that gap before it
-      lands. **copilot no longer ignores it (t1972):** it closes its surface with
+    - **shell ignores `mcpServers`** and answers the audit honestly (t1973):
+      `closed: true` with an empty `closedBy`, because it runs the declared
+      command and no model session, so the engine attaches no tool and no MCP
+      client, and `notClosed: ['the declared command itself']`. Ignoring the field
+      is safe only because nothing populates it (dispatch is not touched); the
+      ticket for the first populator must still close that gap before it lands.
+      **copilot no longer ignores it (t1972):** it closes its surface with
       an empty per-session `COPILOT_HOME` plus `--additional-mcp-config`, and its
       audit answers `closed: true`, `closedBy: ['COPILOT_HOME',
       '--disable-builtin-mcps']` and `notClosed: ['skills', 'agents', 'hooks']`
       (the kinds only MCP servers were measured for). **codex closes it too**
-      (t1971, below).
+      (t1971, below). The conformance kit makes the audit mandatory (C12, in
+      "The closed tool surface" under the kit).
 
     **codex (2026-12-12; factory issue #106, t1971).** Measured on codex-cli
     0.147.0 on a host that was not logged in, with a throwaway `CODEX_HOME` and

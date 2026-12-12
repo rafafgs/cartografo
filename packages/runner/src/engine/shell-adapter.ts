@@ -81,6 +81,7 @@ import {
   type SessionListener,
   type SessionSpec,
   type SessionStatus,
+  type ToolSurfaceAudit,
 } from './types.ts';
 
 /** Wait between the SIGTERM and the SIGKILL. */
@@ -355,6 +356,37 @@ export class ShellAdapter implements EngineAdapter {
    */
   async verifyCli(): Promise<CliProbe> {
     return { available: true, version: null, authenticated: true };
+  }
+
+  /**
+   * The tool-surface audit: closed, because there is no model session to attach
+   * anything to (t1973).
+   *
+   * `closed: true` with an EMPTY `closedBy` is the conformance kit's
+   * `noModelSession` case (C12): this engine has no flag or variable that closes
+   * a surface, since it runs the declared command and nothing else, so there is
+   * nothing for the kit to find in the argv or the environment. The adapter's
+   * test file states the reason to the kit next to this answer.
+   *
+   * `notClosed` says what is true instead of claiming more: the command a skill
+   * declares is arbitrary, and what IT touches is the operating system's answer.
+   * A listed `mcpServers` entry is not read here (a gap `engine-adapter.md`
+   * keeps: the first ticket that populates the field must close it).
+   *
+   * Static: no spawn, no file read. Fresh arrays on every call.
+   */
+  async auditToolSurface(): Promise<ToolSurfaceAudit> {
+    return {
+      engine: this.engineName,
+      closed: true,
+      mechanism:
+        'it runs the declared command and no model session, so the engine attaches no tool and ' +
+        'no MCP client, and a listed mcpServers entry is not read',
+      closedBy: [],
+      outside: [],
+      notClosed: ['the declared command itself'],
+      reason: null,
+    };
   }
 
   /**

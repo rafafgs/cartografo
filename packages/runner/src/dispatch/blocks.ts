@@ -55,6 +55,7 @@
 
 import type { RunnerBlock, RunnerBlockCode } from './block-codes.ts';
 import type { ControlPlaneCall } from './control-plane-client.ts';
+import { uncommittedData, type UncommittedReport } from './worktree-report.ts';
 
 /**
  * `actor.ref` of every write the runner makes on its own account.
@@ -115,8 +116,8 @@ export async function postBlock(
  * Stops the work with a reason, for a node that has nobody to ask (t167, FR6).
  *
  * The other half of `never`, and the half that is deterministic: the rendered
- * instructions ask the session not to write an escalation block, and this is
- * what happens when one shows up anyway — or when the wiring itself has no
+ * instructions ask a stuck session to say why in an `input-request` block, and
+ * this is what happens with it — or when the wiring itself has no
  * rule to apply. `POST /v1/jobs/:id/blocks` is an unconditional, reason-
  * carrying block that has existed since t102, so nothing new is invented here;
  * what is chosen at dispatch time is WHICH of the two existing mechanisms
@@ -165,12 +166,14 @@ export async function blockWithNobodyToAsk(
  * @param call The dispatch's control-plane client.
  * @param job The work being dispatched.
  * @param worktreePath The tree that was retained, absolute.
+ * @param report What was dirty in it and what the session committed (t2198).
  */
 export async function blockForUncommittedWork(
   call: ControlPlaneCall,
   job: JobRef,
   worktreePath: string,
   sessionId?: number,
+  report?: UncommittedReport,
 ): Promise<void> {
   await postBlock(call, job, {
     reason:
@@ -180,7 +183,7 @@ export async function blockForUncommittedWork(
       'not advance: what that session produced exists only in that directory. ' +
       'Commit what is worth keeping, discard the rest and unblock.',
     code: 'uncommitted_work',
-    data: { node_id: job.current_node_id, session_id: sessionId ?? null, worktree_path: worktreePath },
+    data: { node_id: job.current_node_id, session_id: sessionId ?? null, worktree_path: worktreePath, ...uncommittedData(report) },
   });
 }
 

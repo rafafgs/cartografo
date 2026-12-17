@@ -181,9 +181,9 @@ plane checks the code and that `data` is an object, not the keys inside it.
 | `input_request_pending` | core, a pending question | `node_id`, `input_request_id`, `session_id`, `kind` |
 | `failure_streak` | core, the cap on failed or timed-out sessions | `node_id`, `session_id` (the closing one), `session_status`, `failure_kind` (of the closing session), `consecutive_failures` |
 | `abandoned_attempts` | core, the cap on attempts nobody closed | `node_id`, `session_id` (the last), `consecutive_failures` |
-| `question_at_never_node` | runner, a question at a `never` node | `node_id`, `session_id` |
+| `question_at_never_node` | runner, a question at a `never` node | `node_id`, `session_id`, `question` (the session's reason as printed, at most 2000 characters; blocks written before this key existed do not carry it) |
 | `routing_at_never_node` | runner, routing at a `never` node | `node_id`, `session_id`, `observed_result`, `edge_conditions` (list) |
-| `uncommitted_work` | runner, a completed session that left its tree dirty | `node_id`, `session_id`, `worktree_path` |
+| `uncommitted_work` | runner, a completed session that left its tree dirty | `node_id`, `session_id`, `worktree_path`, `uncommitted` (list of `{status, path}`), `uncommitted_total`, `session_commits` |
 | `engine_refusal` | runner, the engine refused to answer | `node_id`, `session_id`, `failure_kind` (`engine_refusal`), `refusal_category` |
 | `output_schema_refused` | runner, a report the control plane refused, from a dispatch or a subgraph resume | `node_id`, `session_id`, `problems` (list) |
 | `main_line_advance_failed` | runner, the test bench could not be advanced | `node_id`, `session_id`, `merge_commit` |
@@ -204,6 +204,17 @@ plane checks the code and that `data` is an object, not the keys inside it.
 | `pre_session_retries_exhausted` | runner, an unclassified failure before a session, at the ceiling | `node_id`, `attempts` |
 | `subgraph_refused` | runner, a subgraph node that cannot be run | `node_id` |
 | `child_stuck` | runner, the children watcher | `node_id`, `child_job_id`, `child_state` (`blocked` or `cancelled`; `cancelled` wins), `child_code`, `child_position`, `child_count` |
+
+On `uncommitted_work`, the list and the total come from the one `git status
+--porcelain=v1 -z --untracked-files=all` that decided to keep the tree: every
+untracked file is listed on its own and ignored files are not listed. `status` is
+the two-character XY code, verbatim; `path` is relative to the worktree root and
+unquoted; a rename or copy is one entry with the new path. Tracked entries come
+before untracked ones (`??`), in git's order, and the list is cut to 20;
+`uncommitted_total` counts them all. `session_commits` counts the commits
+reachable from the tree's `HEAD` that were not reachable, when the tree was cut,
+from its `HEAD`, a branch, a remote-tracking ref or a tag: `0` only when git
+answered zero, `null` when it could not be measured.
 
 A second block replaces reason, code and data together. Unblocking clears all
 three; cancelling keeps them.

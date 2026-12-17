@@ -13,6 +13,14 @@ release.
 
 ### Added
 
+- A block for uncommitted work names what was dirty and what the session
+  committed. The `data` of `uncommitted_work` gains `uncommitted` (up to 20
+  `{status, path}` entries, tracked files first), `uncommitted_total` and
+  `session_commits`, each `null` when unknown. Untracked files are now listed
+  one by one, and a repository with `status.showUntrackedFiles=no` no longer has
+  a tree holding only untracked files removed: it is retained. Additive: no
+  migration, and events already logged stay valid.
+
 - An answered question comes back to the graph with what its asker gave to
   identify it. Each item of `input.perguntas_respondidas` (from
   `GET /v1/jobs/:id/context`) now has five keys: `id`, `pergunta`, `resposta`

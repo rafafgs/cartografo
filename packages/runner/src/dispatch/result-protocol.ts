@@ -82,8 +82,8 @@ function whenNothingMatches(canAsk: boolean): string[] {
         'at all — routes nothing: the work is blocked with the reason, and stops',
         'until somebody looks.',
         '',
-        'If what blocks you is the decision itself, report that as a failure of the',
-        'contract of this node, with the reason — never guess a result to keep',
+        'If what blocks you is the decision itself, end with the `input-request` block',
+        'described below instead, saying why — never guess a result to keep',
         'moving.',
       ];
 }

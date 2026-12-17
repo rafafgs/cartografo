@@ -253,7 +253,14 @@ test('AT8 — a dirty tree is NOT removed by a release that asked for it (t207-B
 
   assert.deepEqual(
     outcome,
-    { kept: true },
+    {
+      kept: true,
+      report: {
+        uncommitted: [{ status: '??', path: 'uncommitted-work.md' }],
+        uncommitted_total: 1,
+        session_commits: 0,
+      },
+    },
     'a dirty tree must report that it was kept: the caller is what turns this into a block',
   );
   assert.equal(

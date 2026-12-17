@@ -37,6 +37,16 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
+import {
+  SPAWN_FAILURE,
+  countSessionCommits,
+  readGit,
+  snapshotRefs,
+  uncommittedReport,
+  type GitResult,
+  type UncommittedReport,
+} from './worktree-report.ts';
+
 /** The isolated tree one session runs in. */
 export interface SessionWorktree {
   /** Absolute path — what becomes `SessionSpec.workingDir`. */
@@ -81,9 +91,18 @@ export interface WorktreeManager {
    * at anything else, and a caller that assumed removal is exactly how a
    * session's uncommitted output used to disappear in silence.
    *
-   * @returns `kept: true` when the directory is still on disk after this call.
+   * @returns `kept: true` when the directory is still on disk after this call,
+   *   with a `report` when it was retained because it was dirty (t2198).
    */
-  release(worktree: SessionWorktree, outcome: { keep: boolean }): Promise<{ kept: boolean }>;
+  release(worktree: SessionWorktree, outcome: { keep: boolean }): Promise<ReleaseResult>;
+}
+
+/** What a release answers. */
+export interface ReleaseResult {
+  /** `true` when the directory is still on disk. */
+  kept: boolean;
+  /** Present only on a tree retained because it was dirty. */
+  report?: UncommittedReport;
 }
 
 /**
@@ -116,18 +135,8 @@ export interface GitWorktreeManagerOptions {
   worktreesRoot: string;
 }
 
-/** Exit code reported when `git` itself could not be executed. */
-const SPAWN_FAILURE = -1;
-
 /** Bytes of randomness in a directory name. */
 const SUFFIX_BYTES = 4;
-
-/** What one `git` invocation answered. */
-interface GitResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
 
 /**
  * Runs git in a repository and reports what happened, never throwing.
@@ -173,6 +182,8 @@ function describe(repoRoot: string, args: readonly string[]): string {
 export class GitWorktreeManager implements WorktreeManager {
   readonly #repoRoot: string;
   readonly #worktreesRoot: string;
+  /** What the repository held when each live tree was cut, by tree path (t2198). */
+  readonly #snapshots = new Map<string, string[] | null>();
 
   constructor(options: GitWorktreeManagerOptions) {
     this.#repoRoot = options.repoRoot;
@@ -240,6 +251,7 @@ export class GitWorktreeManager implements WorktreeManager {
       );
     }
 
+    this.#snapshots.set(target, await snapshotRefs(target));
     return { path: target, branch };
   }
 
@@ -256,7 +268,8 @@ export class GitWorktreeManager implements WorktreeManager {
    * So a removal now asks `git status --porcelain` first, and a dirty tree is
    * RETAINED. The judgement of what that means belongs to whoever called: this
    * module still only decides that a tree is kept, never why or for how long
-   * (the header's own rule).
+   * (the header's own rule). The same invocation is what the report of a
+   * retained tree lists (t2198, `worktree-report.ts`).
    *
    * `--force` survives on the removal path. What it covers is not the dirt —
    * there is none left by the time it runs — but the ordinary refusals git
@@ -265,20 +278,22 @@ export class GitWorktreeManager implements WorktreeManager {
    *
    * @param worktree What {@link acquire} handed out.
    * @param outcome `keep: true` removes nothing at all.
-   * @returns `kept: true` when the directory is still there afterwards.
+   * @returns `kept: true` when the directory is still there afterwards, with a
+   *   `report` when it was retained because it was dirty.
    * @throws {WorktreeError} git refused to remove it, or could not report on it.
    */
-  async release(
-    worktree: SessionWorktree,
-    outcome: { keep: boolean },
-  ): Promise<{ kept: boolean }> {
+  async release(worktree: SessionWorktree, outcome: { keep: boolean }): Promise<ReleaseResult> {
+    const snapshot = this.#snapshots.get(worktree.path) ?? null;
+    this.#snapshots.delete(worktree.path);
     if (outcome.keep) return { kept: true };
 
     // In the worktree and not in `repoRoot`: what is being asked about is what
     // THIS session left behind, and the repository the tree was cut from has a
     // status of its own that has nothing to do with it.
-    const statusArgs = ['status', '--porcelain'];
-    const status = await runGit(worktree.path, statusArgs);
+    // `--untracked-files=all` lists every file and not its directory, and
+    // overrides a repository that hides untracked files altogether.
+    const statusArgs = ['status', '--porcelain=v1', '-z', '--untracked-files=all'];
+    const status = await readGit(worktree.path, statusArgs);
     if (status.code !== 0) {
       // A git that cannot answer is not an answer: treating the failure as
       // "clean" would delete on exactly the reading this check exists to make,
@@ -290,7 +305,10 @@ export class GitWorktreeManager implements WorktreeManager {
         status.stderr,
       );
     }
-    if (status.stdout.trim() !== '') return { kept: true };
+    if (status.stdout !== '') {
+      const commits = await countSessionCommits(worktree.path, snapshot);
+      return { kept: true, report: uncommittedReport(status.stdout, commits) };
+    }
 
     const args = ['worktree', 'remove', worktree.path, '--force'];
     const removed = await runGit(this.#repoRoot, args);
@@ -322,6 +340,7 @@ export class WorktreeRelease {
   readonly #worktree: SessionWorktree;
   #released = false;
   #keptByManager: boolean | null = null;
+  #report: UncommittedReport | undefined;
   #failure: unknown = null;
 
   constructor(manager: WorktreeManager, worktree: SessionWorktree) {
@@ -341,6 +360,11 @@ export class WorktreeRelease {
    */
   get keptByManager(): boolean | null {
     return this.#keptByManager;
+  }
+
+  /** What the manager said was dirty in the tree it retained, if it said (t2198). */
+  get report(): UncommittedReport | undefined {
+    return this.#report;
   }
 
   /** What a release that blew up left behind, or `null`. */
@@ -365,7 +389,9 @@ export class WorktreeRelease {
     if (this.#released) return;
     this.#released = true;
     try {
-      this.#keptByManager = (await this.#manager.release(this.#worktree, { keep })).kept;
+      const released = await this.#manager.release(this.#worktree, { keep });
+      this.#keptByManager = released.kept;
+      this.#report = released.report;
     } catch (error) {
       this.#failure = error;
     }

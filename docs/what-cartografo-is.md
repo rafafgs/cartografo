@@ -134,7 +134,9 @@ through the map is the same.
 how much it insists on talking to you: always (it calls before closing, even when
 it thinks it knows), when it gets stuck (the default), or never — and then
 getting stuck does not become a question in your queue, it becomes work halted
-with the reason written down, for steps that run with nobody on the other side.
+with the reason written down, for steps that run with nobody on the other side. At
+such a step the agent is asked to say why it could not go on, and its own reason
+is recorded on the halted work.
 The step can also name who ought to be called, for when roles exist. Changing
 that is a proposal like any other: a new version of the map is born, and it can
 be undone. And the round's report shows how many questions each step asked.

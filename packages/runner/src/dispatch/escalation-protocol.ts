@@ -82,21 +82,27 @@ export const ALWAYS_ESCALATION_PROTOCOL = [
  *
  * The one policy that replaces the paragraph rather than adding to it, and the
  * reason is not stylistic: at this node the runner turns an `input-request` into
- * an ordinary block, so a session handed the template would be writing a block
- * nobody will ever answer as a question. Giving it the fence and then ignoring
- * the fence is how a prompt starts lying about what the wiring does.
+ * an ordinary block, never into a question, so a session handed the standard
+ * paragraph would be told that a person answers and it is dispatched again.
  *
- * What replaces it is the honest instruction: a wall here is a failure of THIS
- * node's own contract, and it is reported as one.
+ * Since t2199 the block is what a stuck session is ASKED for: its text is how
+ * the reason reaches the operator, as `block_data.question`. It takes the place
+ * of the result block, because a node's output schema refuses a reason smuggled
+ * into the result, and the operator would read a schema error instead. Only
+ * `question` is asked for — the other keys are for someone who will decide.
  */
 export const NEVER_ESCALATION_PROTOCOL = [
-  'This node has nobody to ask. There is no person waiting on the other side of',
-  'it, so do not write a question block at all: it becomes a question for',
-  'nobody, and waiting on it is waiting for an answer that never comes.',
+  'This node has nobody to ask. No person is waiting on the other side of it,',
+  'and nothing you write here will be answered.',
   '',
-  'If something the job does not settle blocks you, the contract of THIS node',
-  'is what failed, and that is how you report it: end your turn saying, in the',
-  'node result, what blocked you and why. Do not guess to fill the gap, and do',
-  'not invent output — a node that could not meet its contract is a fact',
-  'somebody needs to read, and the work stops here until somebody looks.',
+  'If something the job does not settle blocks you, do NOT guess and do not',
+  'invent output: the contract of THIS node is what failed. End your turn with',
+  'exactly ONE fenced block, INSTEAD of the result block, and nothing after it:',
+  '',
+  '```input-request',
+  '{"question": "<what blocked you and why, in a few sentences>"}',
+  '```',
+  '',
+  'It is read as your reason, not as a question: the work stops here, and',
+  'whoever looks at it reads what you wrote. Keep it under 2000 characters.',
 ].join('\n');

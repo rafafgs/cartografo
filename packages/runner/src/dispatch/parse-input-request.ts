@@ -21,6 +21,20 @@ import { parseFencedJson } from './parse-fenced-json.ts';
 /** The fence a session opens when it needs a human. */
 const FENCE = 'input-request';
 
+/** The most a question may weigh as `block_data.question` (t2199). */
+export const MAX_BLOCK_QUESTION_LENGTH = 2000;
+
+/**
+ * A question as it travels on a block (t2199): unchanged up to
+ * {@link MAX_BLOCK_QUESTION_LENGTH} characters, cut with a trailing `…` past it.
+ * Nothing is masked: it is stored as printed, like the rest of the session text.
+ */
+export function boundBlockQuestion(question: string): string {
+  return question.length <= MAX_BLOCK_QUESTION_LENGTH
+    ? question
+    : `${question.slice(0, MAX_BLOCK_QUESTION_LENGTH - 1)}…`;
+}
+
 /**
  * One control of a batched question (t480).
  *

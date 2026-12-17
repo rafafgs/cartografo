@@ -181,7 +181,7 @@ plane checks the code and that `data` is an object, not the keys inside it.
 | `input_request_pending` | core, a pending question | `node_id`, `input_request_id`, `session_id`, `kind` |
 | `failure_streak` | core, the cap on failed or timed-out sessions | `node_id`, `session_id` (the closing one), `session_status`, `failure_kind` (of the closing session), `consecutive_failures` |
 | `abandoned_attempts` | core, the cap on attempts nobody closed | `node_id`, `session_id` (the last), `consecutive_failures` |
-| `question_at_never_node` | runner, a question at a `never` node | `node_id`, `session_id` |
+| `question_at_never_node` | runner, a question at a `never` node | `node_id`, `session_id`, `question` (the session's reason as printed, at most 2000 characters; blocks written before this key existed do not carry it) |
 | `routing_at_never_node` | runner, routing at a `never` node | `node_id`, `session_id`, `observed_result`, `edge_conditions` (list) |
 | `uncommitted_work` | runner, a completed session that left its tree dirty | `node_id`, `session_id`, `worktree_path` |
 | `engine_refusal` | runner, the engine refused to answer | `node_id`, `session_id`, `failure_kind` (`engine_refusal`), `refusal_category` |

@@ -115,8 +115,8 @@ export async function postBlock(
  * Stops the work with a reason, for a node that has nobody to ask (t167, FR6).
  *
  * The other half of `never`, and the half that is deterministic: the rendered
- * instructions ask the session not to write an escalation block, and this is
- * what happens when one shows up anyway — or when the wiring itself has no
+ * instructions ask a stuck session to say why in an `input-request` block, and
+ * this is what happens with it — or when the wiring itself has no
  * rule to apply. `POST /v1/jobs/:id/blocks` is an unconditional, reason-
  * carrying block that has existed since t102, so nothing new is invented here;
  * what is chosen at dispatch time is WHICH of the two existing mechanisms

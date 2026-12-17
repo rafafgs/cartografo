@@ -161,7 +161,7 @@ import {
 } from './options.ts';
 import { classifyInvalidReport, invalidReportMessage } from './invalid-report.ts';
 import { DispatchError, type DispatchOutcome } from './outcome.ts';
-import { parseInputRequest, type InputRequest } from './parse-input-request.ts';
+import { boundBlockQuestion, parseInputRequest, type InputRequest } from './parse-input-request.ts';
 import { parseNodeResult } from './parse-node-result.ts';
 import { createPendingUploads, externalOutputWriterFor } from './pending-uploads.ts';
 import { createPreSessionFailureHandler } from './pre-session-retry.ts';
@@ -558,9 +558,9 @@ export function createClaudeCodeDispatch(
 
       const request: InputRequest | null = parseInputRequest(output);
       if (request !== null && resolveEscalationPolicy(resolved) === 'never') {
-        // The node declares it has nobody to ask, and the session asked anyway
-        // (t167, FR6). The work stops either way — what it does not do is put a
-        // question in a queue nobody is watching. There is exactly one owner for
+        // The node declares it has nobody to ask, and the session wrote its reason
+        // (t167, FR6), which also travels as data (t2199). The work stops either way
+        // — what it does not do is put a question in a queue nobody is watching. There is exactly one owner for
         // the flag here too: this route blocks and nothing else does.
         await blockWithNobodyToAsk(
           call,
@@ -568,7 +568,7 @@ export function createClaudeCodeDispatch(
           `Node \`${job.current_node_id}\` has nobody to ask, and the session got stuck ` +
             `on: ${request.question}`,
           'question_at_never_node',
-          { node_id: job.current_node_id, session_id: session.id },
+          { node_id: job.current_node_id, session_id: session.id, question: boundBlockQuestion(request.question) },
         );
       } else if (request !== null) {
         // That POST is what blocks the work, inside the control plane and in the

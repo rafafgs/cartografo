@@ -232,7 +232,7 @@ option — the node declares its own in the graph, in `escalation_policy`
 |---|---|---|
 | `always` | The `input-request` block **plus** the instruction to escalate before closing the node, even when it thinks it knows | `POST /v1/input-requests` — the whole cycle described above |
 | `on_uncertainty` (default) | The `input-request` block, with the usual text | `POST /v1/input-requests` — the whole cycle described above |
-| `never` | **No block.** In its place, the instruction that this node has nobody to ask, and that getting stuck here is reported as a failure of the node's contract | `POST /v1/jobs/:id/blocks`, with a reason citing the node and what got stuck. No question is created |
+| `never` | The instruction that this node has nobody to ask, and that a stuck session ends with an `input-request` block carrying only `question`, instead of its result block | `POST /v1/jobs/:id/blocks`, with a reason citing the node and what got stuck, and that text as `block_data.question`. No question is created |
 
 **Absent means `on_uncertainty`**, resolved at dispatch time: every graph written
 before this field behaves exactly as it behaved, and the text the session
@@ -255,6 +255,16 @@ mechanics stops the job**, and nothing else.
 
 The job stops either way. The difference is that in one of them somebody is
 called.
+
+The block is asked for, not merely tolerated (t2199). A stuck session had no
+other way to say why: a reason written into the node result is refused by the
+node's output schema, and the operator reads a schema error. So the paragraph
+asks for one `input-request` block, and what it says travels as
+`block_data.question` — trimmed, stored as printed (nothing is masked, like the
+rest of the session text) and cut to 2000 characters with a trailing `…`. The
+`reason` sentence carries it whole. When a session writes more than one block,
+the last valid one wins; when it writes none, or a malformed one, the node stops
+the work, or not, exactly as any other session without one.
 
 That holds for **both** doors a question is born through (§2 and §4): the one the
 session writes, and the one the wiring raises on its own when a node with two

@@ -87,7 +87,19 @@
           "examples": [{"node_id": "review", "session_id": 31}]
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "required": ["code"],
+        "properties": {"code": {"const": "question_at_never_node"}}
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": ["object", "null"],
+            "properties": {"question": {"type": "string", "maxLength": 2000}}
+          }
+        }
+      }
     }
   }
 }

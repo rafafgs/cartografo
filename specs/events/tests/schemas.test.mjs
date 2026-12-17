@@ -379,6 +379,37 @@ test('t1716 — job.blocked.data.code is a closed enum with null, and the taxono
   assert.deepEqual(missing, [], `codes with no entry in taxonomy.md: ${missing.join(', ')}`);
 });
 
+test('t2198 — job.blocked types the three data keys of uncommitted_work, none required', () => {
+  const data = readSchema('job.blocked.schema.json').properties.data;
+  const branch = (data.allOf ?? []).find(
+    (entry) => entry.if?.properties?.code?.const === 'uncommitted_work',
+  );
+
+  assert.ok(branch, 'no if/then on code uncommitted_work under properties.data.allOf');
+  assert.deepEqual(branch.if.required, ['code'], 'an event with no code must not match');
+  const typed = branch.then.properties.data;
+  assert.equal(typed.required, undefined, 'events already logged have to stay valid');
+  assert.equal(data.properties.data.required, undefined);
+
+  const { uncommitted, uncommitted_total: total, session_commits: commits } = typed.properties;
+  assert.deepEqual(uncommitted.type, ['array', 'null']);
+  assert.equal(uncommitted.maxItems, 20);
+  assert.equal(uncommitted.items.type, 'object');
+  assert.deepEqual(uncommitted.items.required, ['status', 'path']);
+  assert.equal(uncommitted.items.properties.status.type, 'string');
+  assert.equal(uncommitted.items.properties.path.type, 'string');
+  assert.deepEqual(total.type, ['integer', 'null']);
+  assert.equal(total.minimum, 1);
+  assert.deepEqual(commits.type, ['integer', 'null']);
+  assert.equal(commits.minimum, 0);
+
+  const doc = readFileSync(fileURLToPath(new URL('../taxonomy.md', import.meta.url)), 'utf8');
+  const row = doc.split('\n').find((line) => line.startsWith('| `uncommitted_work` |'));
+  for (const key of ['uncommitted', 'uncommitted_total', 'session_commits']) {
+    assert.ok(row?.includes(`\`${key}\``), `the uncommitted_work row does not name ${key}`);
+  }
+});
+
 test('no schema describes an update or a delete of an event (append-only)', () => {
   for (const file of schemaFiles()) {
     const raw = readFileSync(join(SCHEMAS_DIR, file), 'utf8').toLowerCase();

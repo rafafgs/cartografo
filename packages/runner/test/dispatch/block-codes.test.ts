@@ -115,7 +115,14 @@ const FIXED: Array<[string, (call: ControlPlaneCall) => Promise<unknown>, Record
   [
     'uncommitted_work',
     (call) => blocks.blockForUncommittedWork(call, JOB, '/tmp/trees/job-7', 31),
-    { node_id: 'review', session_id: 31, worktree_path: '/tmp/trees/job-7' },
+    {
+      node_id: 'review',
+      session_id: 31,
+      worktree_path: '/tmp/trees/job-7',
+      uncommitted: null,
+      uncommitted_total: null,
+      session_commits: null,
+    },
     'left uncommitted work in `/tmp/trees/job-7`',
   ],
   [

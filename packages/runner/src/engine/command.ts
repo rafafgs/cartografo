@@ -523,3 +523,6 @@ export function buildEnvironment(
 ): NodeJS.ProcessEnv {
   return { ...base, ...spec.envOverrides };
 }
+
+/** Skeleton (t2197). */
+export const CLAUDE_SESSION_VARIABLES: readonly string[] = [];

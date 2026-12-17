@@ -362,3 +362,6 @@ export function buildEnvironment(
   // other layers disagree about, so the order only matters for equal values.
   return { ...base, ...mcpServerEnvironment(spec.mcpServers), ...spec.envOverrides };
 }
+
+/** Skeleton (t2197). */
+export const CODEX_SESSION_VARIABLES: readonly string[] = [];

@@ -1301,3 +1301,10 @@ export function runConformanceKit(
     });
   });
 }
+
+/** Skeleton (t2197): C13's helper, not implemented yet. */
+export async function requireClosedEnvironment(
+  _adapter: EngineAdapter,
+  _received: unknown,
+  _canaries: unknown,
+): Promise<void> {}

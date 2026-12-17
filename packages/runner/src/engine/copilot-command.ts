@@ -462,3 +462,6 @@ export function buildEnvironment(
 export function buildProbeCommand(): EngineCommand {
   return { command: COPILOT_BINARY, args: ['--version'] };
 }
+
+/** Skeleton (t2197). */
+export const COPILOT_SESSION_VARIABLES: readonly string[] = [];

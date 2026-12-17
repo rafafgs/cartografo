@@ -510,3 +510,44 @@ test('t689 — every placeholder form the runner accepts appears in the document
     assert.ok(doc.includes(`{{${form}.<path>}}`), `{{${form}.<path>}} is not in skill-manifest.md`);
   }
 });
+
+/* -------------------------------------------------------------------------- */
+/* t2197 — `permissions.env`: what an agent session of this skill may read     */
+/* -------------------------------------------------------------------------- */
+
+test('t2197 — the schema accepts permissions.env as a list of variable names', () => {
+  const validate = compileSchema();
+  for (const env of [[], ['GIT_AUTHOR_NAME'], ['SAMPLE_DSN', '_PRIVATE', 'lower_case_1']]) {
+    const manifest = example(EXAMPLES[0]);
+    manifest.permissions = { ...manifest.permissions, env };
+    assert.equal(validate(manifest), true, `${JSON.stringify(env)}: ${JSON.stringify(validate.errors)}`);
+  }
+});
+
+test('t2197 — the schema refuses a non-list, an entry with = and CARTOGRAFO_TOKEN', () => {
+  const validate = compileSchema();
+  for (const env of ['GIT_AUTHOR_NAME', ['NAME=value'], ['CARTOGRAFO_TOKEN'], ['1BAD'], [''], [7], ['has space']]) {
+    const manifest = example(EXAMPLES[0]);
+    manifest.permissions = { ...manifest.permissions, env };
+    assert.equal(validate(manifest), false, `${JSON.stringify(env)} was accepted`);
+  }
+});
+
+test('t2197 — permissions.env moves the pin; a manifest without it keeps its committed hash', () => {
+  for (const file of EXAMPLES) {
+    const base = example(file);
+    assert.ok(!('env' in base.permissions), `${file} does not declare permissions.env`);
+    assert.equal(manifestHash(base), base.hash, `${file}: the committed pin is unchanged`);
+
+    const edited = example(file);
+    edited.permissions = { ...edited.permissions, env: ['GIT_AUTHOR_NAME'] };
+    assert.notEqual(manifestHash(edited), base.hash, `${file}: declaring env moves the pin`);
+  }
+});
+
+test('t2197 — the document says what permissions.env grants and what it never carries', () => {
+  const doc = readFileSync(DOC_PATH, 'utf8');
+  assert.ok(doc.includes('permissions.env'), 'the field is not documented');
+  assert.ok(doc.includes('CARTOGRAFO_SESSION_ENV'), 'the operator side of the same list is not named');
+  assert.ok(doc.includes('CARTOGRAFO_TOKEN'), 'the one name that can never be declared is not named');
+});

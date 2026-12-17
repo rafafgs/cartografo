@@ -56,7 +56,8 @@ Reading the table: the closure t2197 builds is the environment the **process**
 receives. A shell tool that sources a profile file can put variables back. For
 claude-code on zsh, that path is `.zshenv`. That is why every agent engine's
 `auditEnvironment()` lists `shell profile files` (and `files under HOME`) in
-`notClosed`. Fixing profile loading is out of t2197's scope.
+`notClosed`. Fixing profile loading is out of t2197's scope; the follow-up it
+calls for is proposed below.
 
 ## A real session with nothing declared
 
@@ -81,3 +82,27 @@ FR3 list.
   `CLAUDE_CONFIG_DIR`. Either would let the same harness fill the three rows.
 - **codex and copilot:** the same harness, with `CodexAdapter` or
   `CopilotAdapter`, on a host where the CLI is installed and signed in.
+
+## Proposed follow-up
+
+Something returned: on claude-code with zsh, whatever the operator's
+`~/.zshenv` exports reaches every command the model's Bash tool runs, so a
+credential exported there crosses the closure. The follow-up is one ticket,
+not decided here, with three parts:
+
+1. **Stop the session's zsh from reading the operator's `.zshenv`.** The
+   measurement above already shows the lever: zsh read `.zshenv` from the
+   `ZDOTDIR` the session was given, not from `HOME`. The adapter could set
+   `ZDOTDIR` to an empty per-session directory. Pointing `SHELL` at bash is a
+   weaker alternative: its `BASH_ENV` file was not read here, but its files
+   under `HOME` are unmeasured (part 2). Either is a change to what a session
+   receives, so it must be measured again on the real CLI, and an operator who
+   relies on `~/.zshenv` for the session's toolchain loses it: the upgrade step
+   would say so. `/etc/zshenv` is a system file and stays out of reach of both levers.
+2. **Fill the rows marked "not measured"**: the three bash files under a
+   temporary `HOME` on a host that signs in through `ANTHROPIC_API_KEY` or
+   `CLAUDE_CONFIG_DIR`, and codex and copilot on a host where their CLIs are
+   installed and signed in.
+3. **Until then, the documented advice holds**: keep credentials out of
+   `~/.zshenv`, and keep `shell profile files` in every agent audit's
+   `notClosed`. `README.md` and `SECURITY.md` say so.

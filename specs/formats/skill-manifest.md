@@ -454,11 +454,12 @@ Two decisions that look arbitrary and are not:
   into. Making it optional would have removed the one place a human reviewing an
   imported skill finds out what the argv does (D4's gate reviews text, not
   behaviour it has to infer from an argv).
-- **The environment is closed by default**, which is the opposite of what an
-  agent session gets. `README.md` records, as a known and accepted risk, that a
-  session inherits the operator's whole shell environment; that is a
-  compatibility decision about sessions that predate the risk being written down.
-  A shell node has no such history, so it starts from nothing.
+- **The environment is closed by default, and closed harder than an agent
+  session's.** Since t2197 an agent session also starts from an empty
+  environment, but it always receives the toolchain names (`PATH`, `HOME`, ...)
+  and its engine's sign-in names, plus `CARTOGRAFO_SESSION_ENV` and the skill's
+  `permissions.env` (above). A shell node receives none of those: only the
+  names in `command.env_allowlist`, so it starts from nothing.
 
 `{{input.<path>}}` is resolved in every element of `argv`, by the same resolver
 and under the same fail-closed rule as `instructions` — an unresolved path aborts

@@ -34,12 +34,25 @@ that would be defects in ordinary server software are the product here, and
 reporting them as vulnerabilities will get the reply "this is documented". They
 are listed so an operator can decide with them rather than discover them.
 
-**The agent inherits the operator's whole environment.** `buildEnvironment`
-([`packages/runner/src/engine/command.ts`](packages/runner/src/engine/command.ts))
-puts the session's overrides on top of the environment the server was started
-from and hands the result to the engine process. Every variable in that shell
-goes with it, including credentials for unrelated services. Start the control
-plane and the runner from a shell scoped to what the work needs.
+**The agent's environment is closed by a list, not by the operating system.**
+An agent session starts from an empty environment and receives only the
+toolchain names, the engine's own sign-in names and the names the operator
+(`CARTOGRAFO_SESSION_ENV`) or the skill (`permissions.env`) declares
+([`packages/runner/src/engine/environment.ts`](packages/runner/src/engine/environment.ts);
+for claude-code, `buildEnvironment` in
+[`packages/runner/src/engine/command.ts`](packages/runner/src/engine/command.ts)).
+`CARTOGRAFO_TOKEN` never passes. What that list does not close, and what is
+therefore documented rather than a bug: the session runs as the operator's user
+and can read files under `HOME`; the engine's sign-in keys are visible to it
+(for copilot, `GH_TOKEN` and `GITHUB_TOKEN` too); a proxy URL on the toolchain
+list may carry a password; and a shell profile can bring variables back (on
+claude-code, whatever `~/.zshenv` exports reaches the Bash tool,
+[`docs/research/session-environment-measurements.md`](docs/research/session-environment-measurements.md)).
+The full statement is in
+[`docs/formats/engine-adapter.md`](docs/formats/engine-adapter.md), "The closed
+session environment". A variable that is on no list and not declared, yet reaches
+a session's process, is a bug. Start the control plane and the runner from a
+shell scoped to what the work needs.
 
 **Session transcripts are stored unredacted.** The `transcript` column
 ([`packages/core/src/repositories/session.ts`](packages/core/src/repositories/session.ts))

@@ -77,17 +77,33 @@ agent session starts from an empty environment
 It receives the toolchain names (`PATH`, `HOME`, locale, proxy, ...), the
 engine's own sign-in names (for claude-code, `CLAUDE_SESSION_VARIABLES` in
 [`packages/runner/src/engine/command.ts`](packages/runner/src/engine/command.ts)),
-and the names you declare. Declare names for every
-session of a runner in `CARTOGRAFO_SESSION_ENV`, as a comma list such as
+and the names you declare: for every session of a runner in
+`CARTOGRAFO_SESSION_ENV`, as a comma list such as
 `CARTOGRAFO_SESSION_ENV=GIT_AUTHOR_NAME,GIT_AUTHOR_EMAIL,SSH_AUTH_SOCK`, or for one
-skill in its manifest's `permissions.env`. Git identity, `SSH_AUTH_SOCK` and
-cloud credentials are not passed unless declared. This is not an
-operating-system boundary: the session runs as your user, can read files under
-your `HOME`, sees the engine's sign-in keys, and a shell profile such as
-`~/.zshenv` can export variables back into its tools. Keep starting the runner
-from a shell scoped to what the work needs. The limits are in
-[`docs/formats/engine-adapter.md`](docs/formats/engine-adapter.md), "The closed
-session environment".
+skill in its manifest's `permissions.env`. **Upgrade step:** anything a session
+relied on inheriting, including the git identity variables, `SSH_AUTH_SOCK` and
+cloud credentials, is no longer passed and has to be declared in one of the two.
+What this closure is not:
+
+- **Not an operating-system boundary.** The session runs as your user and can
+  read files under your `HOME`: credential files, `~/.ssh`, `~/.aws`, the
+  engines' own config.
+- **The engine's sign-in keys are visible** to the session and to every command
+  its tools run; for copilot that includes `GH_TOKEN` and `GITHUB_TOKEN`, which
+  are general GitHub tokens.
+- **A proxy URL may carry a password** (`https://user:pass@proxy`), and the
+  proxy variables are on the toolchain list.
+- **A shell profile can bring variables back.** Measured on claude-code: its
+  Bash tool's zsh reads `~/.zshenv`, and what that file exports reaches the
+  command; `.zprofile`, `.zshrc` and `BASH_ENV` did not
+  ([`docs/research/session-environment-measurements.md`](docs/research/session-environment-measurements.md)).
+  Keep credentials out of `~/.zshenv`.
+- **Stdio MCP servers no longer inherit anything** beyond the closed set and
+  the env each server declares.
+
+Keep starting the runner from a shell scoped to what the work needs. The full
+statement is in [`docs/formats/engine-adapter.md`](docs/formats/engine-adapter.md),
+"The closed session environment".
 
 **Session transcripts are stored as the agent printed them.** The `transcript`
 column ([`packages/core/src/repositories/session.ts`](packages/core/src/repositories/session.ts))

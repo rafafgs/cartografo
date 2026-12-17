@@ -1901,11 +1901,10 @@ and the kit's C2, which verifies it by what the process received.
 
     **Two divergences from the two agent adapters, both deliberate:**
 
-    - **the environment is closed by default.** `README.md` documents, as a
-      known and accepted risk, that an agent session inherits the operator's
-      whole shell environment through `buildEnvironment`. That is a
-      compatibility decision about sessions that predate the risk being written
-      down. A shell node has none to preserve, so it inherits nothing unless the
+    - **the environment is closed by default, and harder than an agent
+      session's.** Since t2197 an agent session starts empty too, but always
+      receives the toolchain names and its engine's sign-in names ("The closed
+      session environment"). A shell node inherits nothing unless the
       manifest's `command.env_allowlist` names it — including no `PATH`, so a
       skill either spells an absolute path in `argv[0]` or allowlists it;
     - **no permission policy of its own, and no refusal for one.** The other two

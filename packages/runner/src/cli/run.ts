@@ -737,7 +737,35 @@ export async function buildProbeReport(
     }
   }
 
-  return { cli, mcp, tool_surface: toolSurface, workspace: buildWorkspaceReport(repoRoot, worktreesRoot) };
+  // The same rule for the session environment (t2197): unknown is never closed,
+  // and the arrays are copied. Names only; the audit carries no value.
+  let sessionEnvironment: ProbeReport['session_environment'] = { supported: false };
+  if (adapter.auditEnvironment !== undefined) {
+    try {
+      const audit = await adapter.auditEnvironment();
+      sessionEnvironment = {
+        supported: true,
+        closed: audit.closed,
+        mechanism: audit.mechanism,
+        passed: [...audit.passed],
+        declared: [...audit.declared],
+        not_closed: [...audit.notClosed],
+        reason: audit.reason,
+      };
+    } catch (error) {
+      process.stderr.write(
+        `cartografo-runner: environment audit of "${engine}" failed — ${describeError(error)}\n`,
+      );
+    }
+  }
+
+  return {
+    cli,
+    mcp,
+    tool_surface: toolSurface,
+    session_environment: sessionEnvironment,
+    workspace: buildWorkspaceReport(repoRoot, worktreesRoot),
+  };
 }
 
 /**

@@ -80,6 +80,7 @@ import {
   type SessionFinishDetail,
   type SessionListener,
   type SessionSpec,
+  type EnvironmentAudit,
   type SessionStatus,
   type ToolSurfaceAudit,
 } from './types.ts';
@@ -385,6 +386,31 @@ export class ShellAdapter implements EngineAdapter {
       closedBy: [],
       outside: [],
       notClosed: ['the declared command itself'],
+      reason: null,
+    };
+  }
+
+  /**
+   * The environment audit (t2197): closed, by the skill's own list.
+   *
+   * The shell builder already starts from an empty object and copies only the
+   * names the manifest lists in `command.env_allowlist`, plus `envOverrides`
+   * (t2197 does not change it). There is no engine list (`passed` is empty) and
+   * `CARTOGRAFO_SESSION_ENV` is not read here (`declared` is empty): the shell
+   * node's environment belongs to its skill, not to the operator's runner.
+   *
+   * Static: no spawn, no file read, no value. Fresh arrays on every call.
+   */
+  async auditEnvironment(): Promise<EnvironmentAudit> {
+    return {
+      engine: this.engineName,
+      closed: true,
+      mechanism:
+        'the command starts from an empty environment and receives only the names its skill ' +
+        'lists in command.env_allowlist, plus the session overrides',
+      passed: [],
+      declared: [],
+      notClosed: ['files under HOME'],
       reason: null,
     };
   }

@@ -314,6 +314,10 @@ test('t162 — the runner is an installable command, started by plain node', asy
             FAKE_ENGINE_SPAWN_CHILD: '1',
             FAKE_ENGINE_IGNORE_SIGTERM: '1',
             FAKE_ENGINE_RECORD: record,
+            // Since t2197 an agent session receives only listed names: the
+            // shimmed engine's controls reach it because they are declared.
+            CARTOGRAFO_SESSION_ENV:
+              'FAKE_ENGINE_DELAY_MS,FAKE_ENGINE_SPAWN_CHILD,FAKE_ENGINE_IGNORE_SIGTERM,FAKE_ENGINE_RECORD',
           },
         },
       );

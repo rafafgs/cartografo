@@ -76,6 +76,7 @@ import { join } from 'node:path';
 
 import { resolveCapabilityPin } from './capability.ts';
 import { resolveCopilotPermissions } from './copilot-permission-policy.ts';
+import { buildClosedEnvironment } from './environment.ts';
 import {
   SessionStartError,
   composeSingleArgument,
@@ -436,24 +437,57 @@ function resolveModel(spec: SessionSpec, env: NodeJS.ProcessEnv): string | undef
 }
 
 /**
- * Environment of the engine process: the base, then `envOverrides`, then the
- * two settings a node may not change.
+ * The names a copilot session gets beyond the toolchain (t2197, FR3).
+ *
+ * Sign-in (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, in the CLI's
+ * precedence — every name the preflight counts as `authenticated`), the host,
+ * the BYOK provider variables, the model and the offline switch. `GH_TOKEN` and
+ * `GITHUB_TOKEN` are general GitHub credentials, not Copilot-only ones, and a
+ * session can read them: the documentation says so.
+ *
+ * `COPILOT_HOME` is not listed: {@link withSessionHome} sets it to the
+ * session's own directory after any builder, whatever the base holds.
+ */
+export const COPILOT_SESSION_VARIABLES: readonly string[] = [
+  'COPILOT_GITHUB_TOKEN',
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_HOST',
+  'COPILOT_GH_HOST',
+  'COPILOT_PROVIDER_BASE_URL',
+  'COPILOT_PROVIDER_TYPE',
+  'COPILOT_PROVIDER_API_KEY',
+  'COPILOT_PROVIDER_BEARER_TOKEN',
+  'COPILOT_MODEL',
+  'COPILOT_OFFLINE',
+];
+
+/**
+ * Environment of the engine process: a CLOSED list read out of the base, then
+ * `envOverrides`, then the two settings a node may not change (t2197).
+ *
+ * It starts from an empty object and copies only the toolchain names,
+ * {@link COPILOT_SESSION_VARIABLES}, the operator's `CARTOGRAFO_SESSION_ENV`
+ * and the skill's `permissions.env` (`environment.ts`). Then:
  *
  * - `COPILOT_AUTO_UPDATE=false`: the CLI self-updates outside CI, and a runner
  *   must never change engine version in the middle of a wave.
  * - `COPILOT_ALLOW_ALL` and `CARTOGRAFO_TOKEN` removed (see
- *   {@link FORBIDDEN_VARIABLES}).
+ *   {@link FORBIDDEN_VARIABLES}), whoever set them.
  *
- * Credentials — `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, in that
- * precedence — ride along in the base untouched: this function neither reads,
- * copies nor logs their values. `COPILOT_HOME` is left alone unless an override
- * carries it.
+ * Credential values are copied and never read, compared or logged here.
+ *
+ * @throws {SessionStartError} When the operator's declaration is invalid.
  */
 export function buildEnvironment(
   spec: SessionSpec,
   base: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  const environment: NodeJS.ProcessEnv = { ...base, ...spec.envOverrides, COPILOT_AUTO_UPDATE: 'false' };
+  const environment: NodeJS.ProcessEnv = {
+    ...buildClosedEnvironment({ base, platform, engineNames: COPILOT_SESSION_VARIABLES, spec }),
+    COPILOT_AUTO_UPDATE: 'false',
+  };
   for (const name of FORBIDDEN_VARIABLES) delete environment[name];
   return environment;
 }
@@ -462,6 +496,3 @@ export function buildEnvironment(
 export function buildProbeCommand(): EngineCommand {
   return { command: COPILOT_BINARY, args: ['--version'] };
 }
-
-/** Skeleton (t2197). */
-export const COPILOT_SESSION_VARIABLES: readonly string[] = [];

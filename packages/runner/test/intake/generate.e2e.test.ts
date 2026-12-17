@@ -345,6 +345,9 @@ test('t254 — a spawned intake prints the draft it posted, over the real class,
     ],
     {
       PATH: `${fakeEngineOnPath(scratch(t, 'spawned-bin'))}${path.delimiter}${process.env.PATH ?? ''}`,
+      // Since t2197 an agent session receives only listed names: the shimmed
+      // engine's control reaches it because it is declared.
+      CARTOGRAFO_SESSION_ENV: 'FAKE_ENGINE_WRITE_FILES',
       FAKE_ENGINE_WRITE_FILES: JSON.stringify({
         // `items`, not `itens`: t255 moved the envelope key the session writes
         // to English along with the item's own, and `generate.ts` reads

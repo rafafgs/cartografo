@@ -13,6 +13,7 @@
  */
 
 import { resolveCapabilityPin } from './capability.ts';
+import { buildClosedEnvironment } from './environment.ts';
 import { resolvePermissions } from './permission-policy.ts';
 import {
   SessionStartError,
@@ -511,18 +512,55 @@ function combinedBytes(spec: SessionSpec): number {
 }
 
 /**
- * Environment of the engine process: the base environment with `envOverrides`
- * on top.
+ * The names a claude-code session gets beyond the toolchain (t2197, FR3).
  *
- * `envOverrides` is opaque by the interface's own definition ("what the keys
- * mean is the engine's business"), so nothing is interpreted here — only merged.
+ * Sign-in (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+ * `CLAUDE_CODE_OAUTH_TOKEN` — every name the preflight counts as
+ * `authenticated`), the endpoint and model selection, the CLI's own
+ * configuration directory, the Bedrock and Vertex switches and their
+ * endpoints, and the Git Bash path the CLI needs on Windows.
+ *
+ * Cloud-provider credentials (`AWS_*`, Google and Azure) are NOT here, even
+ * with Bedrock or Vertex switched on: implying them from a switch would reopen
+ * the leak this list closes. The operator declares them.
+ */
+export const CLAUDE_SESSION_VARIABLES: readonly string[] = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'ANTHROPIC_VERTEX_BASE_URL',
+  'ANTHROPIC_VERTEX_PROJECT_ID',
+  'CLOUD_ML_REGION',
+  'CLAUDE_CODE_GIT_BASH_PATH',
+];
+
+/**
+ * Environment of the engine process: a CLOSED list read out of the base, with
+ * `envOverrides` on top (t2197).
+ *
+ * It starts from an empty object and copies only the toolchain names,
+ * {@link CLAUDE_SESSION_VARIABLES}, the operator's `CARTOGRAFO_SESSION_ENV` and
+ * the skill's `permissions.env` (`environment.ts`). `envOverrides` is still
+ * opaque by the interface's own definition and still wins; `CARTOGRAFO_TOKEN`
+ * is removed from both halves.
+ *
+ * @throws {SessionStartError} When the operator's declaration is invalid.
  */
 export function buildEnvironment(
   spec: SessionSpec,
   base: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  return { ...base, ...spec.envOverrides };
+  return buildClosedEnvironment({ base, platform, engineNames: CLAUDE_SESSION_VARIABLES, spec });
 }
-
-/** Skeleton (t2197). */
-export const CLAUDE_SESSION_VARIABLES: readonly string[] = [];

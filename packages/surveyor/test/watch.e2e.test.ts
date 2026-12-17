@@ -196,6 +196,9 @@ function spawnWatcher(t: TestHook, plane: ControlPlane, binDir: string): Watcher
         // this command presents.
         CARTOGRAFO_TOKEN: '',
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+        // Since t2197 an agent session receives only listed names: the shimmed
+        // engine's control reaches it because it is declared.
+        CARTOGRAFO_SESSION_ENV: 'FAKE_ENGINE_WRITE_FILES',
         FAKE_ENGINE_WRITE_FILES: JSON.stringify({
           [OUTPUT_FILE]: JSON.stringify({ operations: VALID_OPERATIONS }, null, 2),
         }),

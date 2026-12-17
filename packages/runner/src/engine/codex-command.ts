@@ -48,6 +48,7 @@
 
 import { resolveCapabilityPin } from './capability.ts';
 import { mcpServerEnvironment, renderMcpServers } from './codex-mcp-config.ts';
+import { buildClosedEnvironment } from './environment.ts';
 import { resolveCodexPermissions } from './codex-permission-policy.ts';
 import { composeSingleArgument, type SessionSpec } from './types.ts';
 
@@ -344,24 +345,51 @@ function resolveModelAndEffort(
 }
 
 /**
- * Environment of the engine process: the base environment with `envOverrides`
- * on top.
+ * The names a codex session gets beyond the toolchain (t2197, FR3).
  *
- * `envOverrides` is opaque by the interface's own definition ("what the keys
- * mean is the engine's business"), so nothing is interpreted here — only merged.
- * The values of the listed MCP servers (t1971) are merged too: see
- * `codex-mcp-config.ts`.
+ * Sign-in (`CODEX_API_KEY`, `OPENAI_API_KEY`, `CODEX_ACCESS_TOKEN` — every name
+ * the preflight counts as `authenticated`), `CODEX_HOME` (where a stored login
+ * lives, and which `--ignore-user-config` keeps `auth` from), the endpoint and
+ * account selection, and the CA certificate the CLI reads.
+ */
+export const CODEX_SESSION_VARIABLES: readonly string[] = [
+  'CODEX_API_KEY',
+  'OPENAI_API_KEY',
+  'CODEX_ACCESS_TOKEN',
+  'CODEX_HOME',
+  'OPENAI_BASE_URL',
+  'OPENAI_ORGANIZATION',
+  'OPENAI_PROJECT',
+  'CODEX_CA_CERTIFICATE',
+];
+
+/**
+ * Environment of the engine process: a CLOSED list read out of the base, the
+ * listed MCP servers' values, then `envOverrides` (t2197).
+ *
+ * It starts from an empty object and copies only the toolchain names,
+ * {@link CODEX_SESSION_VARIABLES}, the operator's `CARTOGRAFO_SESSION_ENV` and
+ * the skill's `permissions.env` (`environment.ts`). `envOverrides` is still
+ * opaque and still wins; `CARTOGRAFO_TOKEN` is removed from the inherited part
+ * and from the overrides.
+ *
+ * The listed servers' values (t1971) sit between the two, as given: a stdio key
+ * is forwarded by codex under its own name, a header value is read from
+ * `CARTOGRAFO_MCP_<i>_HEADER_<j>`. `buildCommand` already refused a key the
+ * other layers disagree about, so the order only matters for equal values.
+ *
+ * @throws {SessionStartError} When the operator's declaration is invalid.
  */
 export function buildEnvironment(
   spec: SessionSpec,
   base: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  // The listed servers' values sit between the base and the overrides: a stdio
-  // key is forwarded by codex under its own name, a header value is read from
-  // `CARTOGRAFO_MCP_<i>_HEADER_<j>`. `buildCommand` already refused a key the
-  // other layers disagree about, so the order only matters for equal values.
-  return { ...base, ...mcpServerEnvironment(spec.mcpServers), ...spec.envOverrides };
+  return buildClosedEnvironment({
+    base,
+    platform,
+    engineNames: CODEX_SESSION_VARIABLES,
+    spec,
+    between: mcpServerEnvironment(spec.mcpServers),
+  });
 }
-
-/** Skeleton (t2197). */
-export const CODEX_SESSION_VARIABLES: readonly string[] = [];

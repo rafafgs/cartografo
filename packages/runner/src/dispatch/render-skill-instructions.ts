@@ -360,10 +360,15 @@ export function resolveSkillPermissions(permissions: unknown): SessionPermission
   const allowed = network.allowed === true;
   const domains = allowed ? textList(network.domains) : [];
 
-  return {
+  const resolved: SessionPermissions = {
     filesystem: { write: textList(filesystem.write) },
     network: allowed && domains.length > 0 ? { allowed, domains } : { allowed },
   };
+  // `env` (t2197): the variable names this skill's sessions may receive on top
+  // of the closed lists. Carried only when the manifest has the field, so a
+  // skill without it resolves to exactly what it always did. An empty list is
+  // kept: it is a statement, not an absence.
+  return Array.isArray(permissions.env) ? { ...resolved, env: textList(permissions.env) } : resolved;
 }
 
 /** One fenced JSON section of the rendered text. */

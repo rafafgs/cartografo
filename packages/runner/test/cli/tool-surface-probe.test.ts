@@ -215,7 +215,7 @@ test('t1974 AT5 — reportProbe posts a report with exactly cli, mcp, workspace 
     await reportProbe(client, options, resolved, adapter);
 
     assert.equal(posted.length, 1);
-    assert.deepEqual(Object.keys(posted[0] ?? {}).sort(), ['cli', 'mcp', 'tool_surface', 'workspace']);
+    assert.deepEqual(Object.keys(posted[0] ?? {}).sort(), ['cli', 'mcp', 'session_environment', 'tool_surface', 'workspace']);
     assert.deepEqual(posted[0]?.tool_surface, {
       supported: true,
       closed: true,

@@ -209,10 +209,10 @@ export interface SessionSpec {
    * `command.env_allowlist`, translated at the one place the two vocabularies
    * meet (`render-skill-instructions.ts`, exactly as `permissions` is). What it
    * names are variables of the RUNNER'S OWN environment that the child may read;
-   * absent means it may read none of them, which is the opposite default from
-   * the full inheritance an agent session gets, and it is deliberate: an agent
-   * adapter has a documented, accepted legacy behaviour to preserve
-   * (`README.md`, "How to run it") and a shell node has none.
+   * absent means it may read none of them. Since t2197 an agent session is closed
+   * too, but by a different list: the toolchain and engine names, plus
+   * `CARTOGRAFO_SESSION_ENV` and `permissions.env` (`environment.ts`). This
+   * field stays the shell node's only list — neither of those two reaches it.
    */
   readonly command?: {
     readonly argv: readonly string[];
@@ -273,6 +273,18 @@ export function composeWithSystemPromptFlag(spec: SessionSpec): string[] {
 export interface SessionPermissions {
   readonly filesystem: { readonly write: readonly string[] };
   readonly network: { readonly allowed: boolean; readonly domains?: readonly string[] };
+  /**
+   * Names of the runner's own environment variables this session may read, on
+   * top of the engine's closed list (t2197): the manifest's `permissions.env`.
+   *
+   * Absent is "the skill declared none", and the permissions object is then
+   * byte-identical to the one every session got before the field existed. The
+   * three agent adapters add these names to the session's list; the shell
+   * adapter ignores the field (its list is `command.envAllowlist`). Each entry
+   * is a variable name and never `CARTOGRAFO_TOKEN`; an adapter refuses the
+   * session otherwise.
+   */
+  readonly env?: readonly string[];
 }
 
 /**
@@ -647,6 +659,31 @@ export interface ToolSurfaceAudit {
   readonly reason: string | null;
 }
 
+/**
+ * What an engine says about the environment its sessions get (t2197).
+ *
+ * A STATIC claim, in the family of {@link ToolSurfaceAudit}: nothing here
+ * spawns a process or reads a file, and it carries variable NAMES only, never a
+ * value. `closed: true` means "this adapter builds every session's environment
+ * from an empty object and a closed list of names"; it is not an operating-system
+ * boundary, and `notClosed` says what it does not cover.
+ */
+export interface EnvironmentAudit {
+  readonly engine: string;
+  /** Every session starts from an empty environment and a closed list. */
+  readonly closed: boolean;
+  /** How, in words; non-empty. */
+  readonly mechanism: string;
+  /** The engine's built-in names (toolchain plus its own), sorted, no duplicates. */
+  readonly passed: readonly string[];
+  /** The operator's declared names, sorted, no duplicates. */
+  readonly declared: readonly string[];
+  /** What the closure does NOT cover. */
+  readonly notClosed: readonly string[];
+  /** Why it is not closed; `null` when it is. */
+  readonly reason: string | null;
+}
+
 export interface EngineAdapter {
   /** Stable identifier, persisted on the session row. */
   readonly engineName: string;
@@ -765,6 +802,19 @@ export interface EngineAdapter {
    * Static: no spawn, no file read.
    */
   auditToolSurface?(): Promise<ToolSurfaceAudit>;
+
+  /**
+   * Whether every session this engine opens starts from a closed environment,
+   * which names it passes, and what that does not cover (t2197).
+   *
+   * Optional in the METHOD, for the same compatibility reason as
+   * {@link auditToolSurface}, and with the same rule for the caller: an adapter
+   * that does not implement it is NOT an engine with a closed environment, and
+   * absence is reported as unknown, never as `closed`.
+   *
+   * Static: no spawn, no file read. Names only, never a value.
+   */
+  auditEnvironment?(): Promise<EnvironmentAudit>;
 }
 
 export class EngineError extends Error {}

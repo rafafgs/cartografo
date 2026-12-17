@@ -283,6 +283,26 @@ export type ProbeToolSurface =
       reason: string | null;
     };
 
+/**
+ * The adapter's session-environment audit, in the wire's spelling (t2197).
+ *
+ * `{ supported: false }` means UNKNOWN — no `auditEnvironment()`, a call that
+ * threw or rejected, or an older runner — and is never to be read as closed.
+ * Names only: `passed` is the engine's built-in list, `declared` the
+ * operator's `CARTOGRAFO_SESSION_ENV`; no value ever crosses the wire.
+ */
+export type ProbeSessionEnvironment =
+  | { supported: false }
+  | {
+      supported: true;
+      closed: boolean;
+      mechanism: string;
+      passed: string[];
+      declared: string[];
+      not_closed: string[];
+      reason: string | null;
+    };
+
 export interface ProbeReport {
   cli: { available: boolean; version: string | null; authenticated: boolean };
   /**
@@ -304,6 +324,8 @@ export interface ProbeReport {
       };
   /** What the adapter says about the tool surface its sessions get. */
   tool_surface: ProbeToolSurface;
+  /** What the adapter says about the environment its sessions get (t2197). */
+  session_environment: ProbeSessionEnvironment;
   workspace: {
     working_dir: string;
     working_dir_resolved: string;

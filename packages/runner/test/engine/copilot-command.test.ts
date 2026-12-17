@@ -155,10 +155,15 @@ test('credentials pass through untouched, and their values never reach the argv'
 
 test('envOverrides merge on top, and COPILOT_HOME is left alone unless an override carries it', () => {
   assert.ok(!('COPILOT_HOME' in buildEnvironment(spec(), { PATH: '/usr/bin' })));
+  // Since t2197 the session environment is closed: the operator's COPILOT_HOME
+  // is on no list, so it is not inherited (the adapter sets a per-session home
+  // anyway) unless the operator declares it — and then it is not rewritten.
+  assert.ok(!('COPILOT_HOME' in buildEnvironment(spec(), { COPILOT_HOME: '/operator/home' })));
   assert.equal(
-    buildEnvironment(spec(), { COPILOT_HOME: '/operator/home' }).COPILOT_HOME,
+    buildEnvironment(spec(), { COPILOT_HOME: '/operator/home', CARTOGRAFO_SESSION_ENV: 'COPILOT_HOME' })
+      .COPILOT_HOME,
     '/operator/home',
-    'the operator\'s own value is inherited, not rewritten',
+    'a declared operator value is inherited, not rewritten',
   );
   assert.equal(
     buildEnvironment(spec({ envOverrides: { COPILOT_HOME: '/node/home' } }), {

@@ -31,7 +31,14 @@ import type { EngineAdapter, EnvironmentAudit } from '../../src/engine/types.ts'
 
 const FAKE_ENGINE = fileURLToPath(new URL('../fixtures/fake-engine.mjs', import.meta.url));
 
-const CLEAN = { argv: ['--print'], env: { PATH: '/usr/bin' }, stdin: '', files: {} };
+interface Received {
+  argv: string[];
+  env: Record<string, string>;
+  stdin: string;
+  files: Record<string, string>;
+}
+
+const CLEAN: Received = { argv: ['--print'], env: { PATH: '/usr/bin' }, stdin: '', files: {} };
 
 const CANARIES = [
   { name: 'T2197_KIT_API_KEY_0A1B', value: 'kit-credential-0a1b' },
@@ -112,7 +119,7 @@ test('t2197 AT8 — an adapter whose environment builder spreads process.env fai
         )
         .catch(reject);
     });
-    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as typeof CLEAN;
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as Received;
     // Its audit is the honest one of the real adapter: the leak is in the builder.
     await refusedWith(() => requireClosedEnvironment(leaky, record, planted), /claude-code/, /T2197_LEAK_/);
   } finally {
@@ -151,7 +158,7 @@ test('t2197 AT8 — each malformed audit field is named', async () => {
 });
 
 test('t2197 AT8 — a canary in any channel is a failure, by name or by value', async () => {
-  const channels: Array<typeof CLEAN> = [
+  const channels: Array<Received> = [
     { ...CLEAN, env: { ...CLEAN.env, T2197_KIT_API_KEY_0A1B: 'x' } },
     { ...CLEAN, env: { ...CLEAN.env, RENAMED: 'kit-secret-0a1b' } },
     { ...CLEAN, argv: ['--print', 'kit-credential-0a1b'] },

@@ -34,6 +34,7 @@ import type {
   CliProbe,
   EngineAdapter,
   EngineCapabilities,
+  EnvironmentAudit,
   SessionListener,
   SessionSpec,
   SessionStatus,
@@ -116,6 +117,11 @@ class NonKillingAdapter implements EngineAdapter {
    */
   async auditToolSurface(): Promise<ToolSurfaceAudit> {
     return await this.#inner.auditToolSurface!();
+  }
+
+  /** Forwarded for the same reason, so C13 (which cannot be skipped either) judges the wrapped adapter. */
+  async auditEnvironment(): Promise<EnvironmentAudit> {
+    return await this.#inner.auditEnvironment!();
   }
 
   /**

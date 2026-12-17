@@ -281,6 +281,9 @@ test('t254 — the spawned surveyor reports the graph and version it really prop
   const workingDir = scratch(t, 'surveyor-workdir');
   const result = runCli([String(EXECUTION_ID), plane.baseUrl, workingDir, '--token', plane.token], {
     PATH: `${fakeEngineOnPath(scratch(t, 'surveyor-bin'))}${path.delimiter}${process.env.PATH ?? ''}`,
+    // Since t2197 an agent session receives only listed names: the shimmed
+    // engine's control reaches it because it is declared.
+    CARTOGRAFO_SESSION_ENV: 'FAKE_ENGINE_WRITE_FILES',
     FAKE_ENGINE_WRITE_FILES: JSON.stringify({
       [OUTPUT_FILE]: JSON.stringify({ operations: VALID_OPERATIONS }, null, 2),
     }),

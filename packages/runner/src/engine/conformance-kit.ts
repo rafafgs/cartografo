@@ -1,5 +1,5 @@
 /**
- * EngineAdapter conformance kit — the twelve cases C1–C12 of the table in
+ * EngineAdapter conformance kit — the thirteen cases C1–C13 of the table in
  * `docs/formats/engine-adapter.md`, as `node:test` tests parameterized by any
  * implementation of the interface.
  *
@@ -131,7 +131,7 @@ export interface KitOptions {
   readonly deadlineMs?: number;
   /**
    * Cases this engine's own contract makes meaningless, keyed `C1`…`C11`, each
-   * with the reason (t332). C12 cannot be listed: `runConformanceKit` refuses it.
+   * with the reason (t332). C12 and C13 cannot be listed: `runConformanceKit` refuses them.
    *
    * It exists because the kit stopped certifying only agent CLIs. C2 asks
    * whether `instructions` and `prompt` reached the process, and on an engine
@@ -493,7 +493,7 @@ const OVERSIZED_INSTRUCTIONS_BYTES = 200 * 1024;
 const OVERSIZED_PROMPT_BYTES = 100 * 1024;
 
 /**
- * Registers the twelve conformance cases against an adapter.
+ * Registers the thirteen conformance cases against an adapter.
  *
  * @param makeAdapter Factory returning a NEW adapter (clean state), already
  *   seamed to run `fakeEnginePath` in place of the real binary.
@@ -510,6 +510,12 @@ export function runConformanceKit(
       'C12 (closed tool surface) cannot be skipped: it is the case that makes the tool-surface ' +
         'audit mandatory, and an exemption by one line would make it optional again. An engine ' +
         'that runs no model session states it with `noModelSession` instead.',
+    );
+  }
+  if (options.skip !== undefined && Object.prototype.hasOwnProperty.call(options.skip, 'C13')) {
+    throw new Error(
+      'C13 (closed environment) cannot be skipped: it is the case that keeps the runner\'s own ' +
+        'environment out of every session, and an exemption by one line would let it back in.',
     );
   }
   const deadline = options.deadlineMs ?? DEFAULT_DEADLINE_MS;
@@ -1299,12 +1305,141 @@ export function runConformanceKit(
         scenario.cleanup();
       }
     });
+
+    kitTest('C13 — closed environment', async () => {
+      // Two canaries with names no list can hold, planted in the runner's own
+      // environment BEFORE the adapter exists, so an adapter that snapshots
+      // `process.env` at construction is caught as surely as one that reads it
+      // at spawn. Restored in `finally` whatever happens.
+      const tag = `${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`.toUpperCase();
+      const canaries: Canary[] = [
+        { name: `CARTOGRAFO_KIT_CANARY_API_KEY_${tag}`, value: `kit-canary-credential-${tag.toLowerCase()}` },
+        { name: `CARTOGRAFO_KIT_CANARY_SECRET_${tag}`, value: `kit-canary-secret-${tag.toLowerCase()}` },
+      ];
+      const scenario = buildScenario();
+      try {
+        for (const { name, value } of canaries) process.env[name] = value;
+        const collector = new Collector();
+        const adapter = newAdapter();
+
+        const spec: SessionSpec = {
+          workingDir: scenario.workingDir,
+          instructions: 'node instructions',
+          prompt: 'the work of this turn',
+          timeoutSeconds: 30,
+          envOverrides: {
+            FAKE_ENGINE_RECORD: scenario.recordPath,
+            FAKE_ENGINE_EXIT_CODE: '0',
+          },
+        };
+
+        await adapter.startSession(spec, collector);
+        const end = await collector.awaitEnd('C13', deadline);
+        assert.equal(end.status, 'completed', 'C13: the session did not run to a clean end');
+
+        const record = await scenario.readRecord();
+        await requireClosedEnvironment(
+          adapter,
+          { argv: record.argv, env: record.env, stdin: record.stdin, files: record.files },
+          canaries,
+        );
+      } finally {
+        for (const { name } of canaries) delete process.env[name];
+        scenario.cleanup();
+      }
+    });
   });
 }
 
-/** Skeleton (t2197): C13's helper, not implemented yet. */
+/** What `requireClosedEnvironment` reads of a session: every channel the process was given. */
+export interface EverythingReceived extends ReceivedByTheProcess {
+  readonly stdin: string;
+  /** Ephemeral files the adapter wrote for the process, by name. */
+  readonly files: Readonly<Record<string, string>>;
+}
+
+/** A variable planted in the runner's own environment before the adapter was built. */
+export interface Canary {
+  readonly name: string;
+  readonly value: string;
+}
+
+/**
+ * C13's judgement (t2197): does this adapter start every session from a closed
+ * environment, rather than the runner's own?
+ *
+ * Two halves, both required:
+ *
+ * - **the audit is well formed and says closed.** `auditEnvironment()` is called
+ *   once; absent, rejecting, naming another engine, `closed !== true`, a blank
+ *   `mechanism`, a list field that is not a list of strings or a non-null
+ *   `reason` each throw.
+ * - **no canary reached the process.** Neither name nor value of any canary may
+ *   appear in the argv, the environment (keys or values), stdin or any file the
+ *   adapter wrote for the process. The canaries carry names no list holds, so a
+ *   builder that closes by list cannot pass them; one that spreads the runner's
+ *   environment cannot help passing them.
+ *
+ * Throws an `Error` starting `C13:`. A failure names the engine, the field or
+ * the canary's NAME; it never repeats a value.
+ *
+ * @param adapter The adapter under test.
+ * @param received What the fake engine recorded of its session.
+ * @param canaries The variables planted in the runner's environment.
+ */
 export async function requireClosedEnvironment(
-  _adapter: EngineAdapter,
-  _received: unknown,
-  _canaries: unknown,
-): Promise<void> {}
+  adapter: EngineAdapter,
+  received: EverythingReceived,
+  canaries: readonly Canary[],
+): Promise<void> {
+  const engine = adapter.engineName;
+  if (typeof adapter.auditEnvironment !== 'function') {
+    refuse(
+      `C13: engine "${engine}" has no auditEnvironment — the method is not implemented, ` +
+        'and an absent method is not a closed environment',
+    );
+  }
+
+  let audit: unknown;
+  try {
+    audit = await adapter.auditEnvironment();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    refuse(`C13: engine "${engine}": auditEnvironment rejected: ${message}`);
+  }
+
+  const fail = (field: string, why: string): never =>
+    refuse(`C13: engine "${engine}": audit field "${field}" ${why}`);
+  const record = (audit ?? {}) as Record<string, unknown>;
+  const isNameList = (value: unknown): boolean =>
+    Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+
+  if (record.engine !== engine) {
+    fail('engine', `is ${JSON.stringify(record.engine)}, expected "${engine}" (the adapter's engineName)`);
+  }
+  if (record.closed !== true) {
+    fail('closed', 'is not true: an adapter whose sessions inherit the runner environment is not certified');
+  }
+  if (isBlank(record.mechanism)) fail('mechanism', 'is not a non-blank string');
+  for (const field of ['passed', 'declared', 'notClosed']) {
+    if (!isNameList(record[field])) fail(field, 'is not an array of strings');
+  }
+  if (record.reason !== null) fail('reason', 'is not null although the environment is closed');
+
+  const everything = [
+    received.argv.join('\n'),
+    Object.keys(received.env).join('\n'),
+    Object.values(received.env).join('\n'),
+    received.stdin,
+    Object.keys(received.files).join('\n'),
+    Object.values(received.files).join('\n'),
+  ].join('\n');
+  for (const canary of canaries) {
+    if (everything.includes(canary.name) || everything.includes(canary.value)) {
+      refuse(
+        `C13: engine "${engine}": the canary "${canary.name}", planted in the runner environment, ` +
+          'reached the process (its name or its value is in what the session received)',
+      );
+    }
+  }
+}

@@ -21,13 +21,12 @@
  *   the instructions, a no-op, an empty argv — would be a node that reports
  *   success for work nobody did. Because the refusal lives in the pure seam, it
  *   happens before the adapter has spawned anything at all.
- * - **The environment is closed by default** (FR4). `README.md` records, as a
- *   known and accepted risk, that an agent session "inherits your whole shell
- *   environment" through the other two `buildEnvironment`s. That is a
- *   compatibility decision about sessions that existed before the risk was
- *   written down; a shell node has no such history, so it starts from nothing
- *   and reads only what its manifest named. A skill therefore either spells an
- *   absolute path in `argv[0]` or allowlists `PATH` itself — which is a real
+ * - **The environment is closed by default** (FR4). It starts from nothing and
+ *   reads only what its manifest named in `command.env_allowlist`. The agent
+ *   engines are closed as well since t2197, but by their own list (toolchain,
+ *   engine names, `CARTOGRAFO_SESSION_ENV`, `permissions.env`), and neither of
+ *   those two declarations reaches a shell node. A skill therefore either spells
+ *   an absolute path in `argv[0]` or allowlists `PATH` itself — which is a real
  *   constraint, and the honest price of not handing a subprocess every
  *   credential the operator happens to be carrying.
  */

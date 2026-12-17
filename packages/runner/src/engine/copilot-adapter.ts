@@ -42,10 +42,12 @@ import {
   buildEnvironment,
   buildProbeCommand,
   COPILOT_BINARY,
+  COPILOT_SESSION_VARIABLES,
   sessionHomePath,
   withSessionHome,
   type EngineCommand,
 } from './copilot-command.ts';
+import { assertSessionEnvironment, auditAgentEnvironment } from './environment.ts';
 import { PERMISSION_REFUSAL_PREFIX, resolveCopilotPermissions } from './copilot-permission-policy.ts';
 import {
   mcpServerConnectionFromEntry,
@@ -61,6 +63,7 @@ import {
   type EngineAdapter,
   type EngineCapabilities,
   type EngineModel,
+  type EnvironmentAudit,
   type McpDiscovery,
   type McpServerConnection,
   type ModelCatalog,
@@ -185,6 +188,12 @@ export interface CopilotAdapterOptions {
   readonly commandBuilder?: (spec: SessionSpec, engineRef: string) => EngineCommand;
   /** Test seam: environment handed to the engine process. */
   readonly environmentBuilder?: (spec: SessionSpec) => NodeJS.ProcessEnv;
+  /**
+   * The environment sessions are built from and `CARTOGRAFO_SESSION_ENV` is read
+   * from (t2197). Default `process.env`, read again at every session, so a
+   * session always reflects the runner's current environment.
+   */
+  readonly baseEnvironment?: NodeJS.ProcessEnv;
   /** Wait between SIGTERM and SIGKILL. Default 5s. */
   readonly graceMs?: number;
   /** Test seam: the preflight command. */
@@ -259,6 +268,7 @@ export class CopilotAdapter implements EngineAdapter {
 
   readonly #commandBuilder: (spec: SessionSpec, engineRef: string) => EngineCommand;
   readonly #environmentBuilder: (spec: SessionSpec) => NodeJS.ProcessEnv;
+  readonly #baseEnvironment: () => NodeJS.ProcessEnv;
   readonly #probeCommandBuilder: () => EngineCommand;
   readonly #probeEnvironment: NodeJS.ProcessEnv;
   readonly #mcpListCommandBuilder: () => EngineCommand;
@@ -267,11 +277,15 @@ export class CopilotAdapter implements EngineAdapter {
   readonly #sessionHomeRoot: string;
 
   constructor(options: CopilotAdapterOptions = {}) {
+    const baseEnvironment = options.baseEnvironment;
+    this.#baseEnvironment = () => baseEnvironment ?? process.env;
     this.#sessionHomeRoot = options.sessionHomeRoot ?? tmpdir();
     this.#commandBuilder =
       options.commandBuilder ??
-      ((spec, engineRef) => buildCommand(spec, engineRef, process.env, process.platform, this.#sessionHomeRoot));
-    this.#environmentBuilder = options.environmentBuilder ?? ((spec) => buildEnvironment(spec));
+      ((spec, engineRef) =>
+        buildCommand(spec, engineRef, this.#baseEnvironment(), process.platform, this.#sessionHomeRoot));
+    this.#environmentBuilder =
+      options.environmentBuilder ?? ((spec) => buildEnvironment(spec, this.#baseEnvironment()));
     this.#lifecycle = new ProcessLifecycle<CopilotSessionState>({
       graceMs: options.graceMs ?? DEFAULT_GRACE_MS,
       // The frames are on stdout; a `result`-looking line on stderr is not one.
@@ -301,6 +315,11 @@ export class CopilotAdapter implements EngineAdapter {
   }
 
   async startSession(spec: SessionSpec, listener: SessionListener): Promise<string> {
+    // First of all (t2197): an invalid `CARTOGRAFO_SESSION_ENV` or
+    // `permissions.env` is a session that must not exist, refused before any
+    // file is written or any process spawned, and the message carries no value.
+    assertSessionEnvironment(spec, this.#baseEnvironment());
+
     // BEFORE the spawn, for the reason the other adapters record: an engine
     // that cannot do what was asked has to say so before opening, never open a
     // session that quietly does less.
@@ -469,6 +488,22 @@ export class CopilotAdapter implements EngineAdapter {
     if (entry === null) return null;
 
     return mcpServerConnectionFromEntry(entry, this.#probeEnvironment);
+  }
+
+  /**
+   * Every session of this adapter starts from an empty environment and a closed
+   * list of names (t2197).
+   *
+   * Static: it reports what `buildEnvironment` always does, from the names
+   * alone, and spawns nothing, reads no file and carries no value. `passed` is
+   * the toolchain list plus this engine's own, `declared` the operator's
+   * `CARTOGRAFO_SESSION_ENV`; both sorted and deduplicated. It rejects when that
+   * declaration is invalid, rather than claim a list it would not build.
+   *
+   * Fresh arrays on every call: the result is the caller's to mutate.
+   */
+  async auditEnvironment(): Promise<EnvironmentAudit> {
+    return auditAgentEnvironment(this.engineName, COPILOT_SESSION_VARIABLES, this.#baseEnvironment());
   }
 
   /**

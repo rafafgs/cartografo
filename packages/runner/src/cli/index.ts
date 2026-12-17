@@ -36,6 +36,7 @@ import path from 'node:path';
 
 import { ControlPlaneClientError } from '../controller/control-plane-client.ts';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../controller/http-client.ts';
+import { sessionEnvDeclarationProblem } from '../engine/environment.ts';
 // TYPE-only, and the subcommand itself is loaded with a dynamic `import()`
 // below. `prune.ts` imports the resolvers and the two environment-variable
 // names from THIS file, so a static import here would close a cycle — and a
@@ -225,6 +226,15 @@ options:
 
 Only --url and --token read an environment variable; every other flag above,
 these two included, is command line only.
+
+environment:
+  CARTOGRAFO_SESSION_ENV    comma-separated variable NAMES an agent session
+                            may receive on top of the built-in toolchain and
+                            engine sign-in lists (e.g. GIT_AUTHOR_NAME,
+                            SSH_AUTH_SOCK, AWS_PROFILE). Sessions start from an
+                            empty environment: a name not listed anywhere is
+                            not passed. Checked at startup; an entry that is
+                            not a variable name, or CARTOGRAFO_TOKEN, exits 2.
 
 subcommands:
   ${PRUNE_SUBCOMMAND}                     collects the session worktrees and
@@ -759,6 +769,16 @@ export async function runRunnerCli(
     process.stderr.write(
       `cartografo-runner: ${error.message} — run \`cartografo-runner --help\` for usage\n`,
     );
+    return 2;
+  }
+
+  // Before pairing (t2197): a declaration that names no variable, or names the
+  // control plane's own credential, is refused at startup rather than at the
+  // first session. One line, which names the entry's position and — only when
+  // it is a valid name — the name; never anything after an `=`.
+  const declarationProblem = sessionEnvDeclarationProblem(env);
+  if (declarationProblem !== null) {
+    process.stderr.write(`cartografo-runner: ${declarationProblem}\n`);
     return 2;
   }
 

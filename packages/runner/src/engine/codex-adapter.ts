@@ -26,9 +26,11 @@ import {
   buildCommand,
   buildEnvironment,
   CODEX_BINARY,
+  CODEX_SESSION_VARIABLES,
   IGNORE_USER_CONFIG_FLAG,
   type EngineCommand,
 } from './codex-command.ts';
+import { assertSessionEnvironment, auditAgentEnvironment } from './environment.ts';
 import { PERMISSION_REFUSAL_PREFIX, resolveCodexPermissions } from './codex-permission-policy.ts';
 import {
   expandEnvPlaceholders,
@@ -43,6 +45,7 @@ import {
   type EngineAdapter,
   type EngineCapabilities,
   type EngineModel,
+  type EnvironmentAudit,
   type McpDiscovery,
   type McpServerConnection,
   type ModelCatalog,
@@ -144,6 +147,12 @@ export interface CodexAdapterOptions {
   readonly commandBuilder?: (spec: SessionSpec) => EngineCommand;
   /** Test seam: environment handed to the engine process. */
   readonly environmentBuilder?: (spec: SessionSpec) => NodeJS.ProcessEnv;
+  /**
+   * The environment sessions are built from and `CARTOGRAFO_SESSION_ENV` is read
+   * from (t2197). Default `process.env`, read again at every session, so a
+   * session always reflects the runner's current environment.
+   */
+  readonly baseEnvironment?: NodeJS.ProcessEnv;
   /** Wait between SIGTERM and SIGKILL. Default 5s. */
   readonly graceMs?: number;
   /** Test seam: the preflight command. */
@@ -201,6 +210,7 @@ export class CodexAdapter implements EngineAdapter {
 
   readonly #commandBuilder: (spec: SessionSpec) => EngineCommand;
   readonly #environmentBuilder: (spec: SessionSpec) => NodeJS.ProcessEnv;
+  readonly #baseEnvironment: () => NodeJS.ProcessEnv;
   readonly #probeCommandBuilder: () => EngineCommand;
   readonly #probeEnvironment: NodeJS.ProcessEnv;
   readonly #credentialsPath: string;
@@ -209,8 +219,11 @@ export class CodexAdapter implements EngineAdapter {
   readonly #mcpProbeDeadlineMs: number;
 
   constructor(options: CodexAdapterOptions = {}) {
+    const baseEnvironment = options.baseEnvironment;
+    this.#baseEnvironment = () => baseEnvironment ?? process.env;
     this.#commandBuilder = options.commandBuilder ?? ((spec) => buildCommand(spec));
-    this.#environmentBuilder = options.environmentBuilder ?? ((spec) => buildEnvironment(spec));
+    this.#environmentBuilder =
+      options.environmentBuilder ?? ((spec) => buildEnvironment(spec, this.#baseEnvironment()));
     this.#lifecycle = new ProcessLifecycle<undefined>({
       graceMs: options.graceMs ?? DEFAULT_GRACE_MS,
       extractEngineRef,
@@ -227,6 +240,11 @@ export class CodexAdapter implements EngineAdapter {
   }
 
   async startSession(spec: SessionSpec, listener: SessionListener): Promise<string> {
+    // First of all (t2197): an invalid `CARTOGRAFO_SESSION_ENV` or
+    // `permissions.env` is a session that must not exist, refused before any
+    // file is written or any process spawned, and the message carries no value.
+    assertSessionEnvironment(spec, this.#baseEnvironment());
+
     // BEFORE the spawn, and for the same reason the `claude-code` adapter
     // refuses a policy it cannot express: an engine that cannot do what was
     // asked has to say so before opening, never open a session that quietly
@@ -277,6 +295,22 @@ export class CodexAdapter implements EngineAdapter {
    */
   get liveSessionCount(): number {
     return this.#lifecycle.liveSessionCount;
+  }
+
+  /**
+   * Every session of this adapter starts from an empty environment and a closed
+   * list of names (t2197).
+   *
+   * Static: it reports what `buildEnvironment` always does, from the names
+   * alone, and spawns nothing, reads no file and carries no value. `passed` is
+   * the toolchain list plus this engine's own, `declared` the operator's
+   * `CARTOGRAFO_SESSION_ENV`; both sorted and deduplicated. It rejects when that
+   * declaration is invalid, rather than claim a list it would not build.
+   *
+   * Fresh arrays on every call: the result is the caller's to mutate.
+   */
+  async auditEnvironment(): Promise<EnvironmentAudit> {
+    return auditAgentEnvironment(this.engineName, CODEX_SESSION_VARIABLES, this.#baseEnvironment());
   }
 
   /**

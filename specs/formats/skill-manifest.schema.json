@@ -182,7 +182,7 @@
         "env_allowlist": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "names of the runner's own environment variables the command may read. Absent or empty means the child inherits NOTHING — including no PATH — which is the opposite default from an agent session and is deliberate: an agent adapter has a documented legacy behaviour to preserve, a shell node has none. The entries are names and are never interpolated: which of the operator's variables a command may read is not a decision a node's input gets to take"
+          "description": "names of the runner's own environment variables the command may read. Absent or empty means the child inherits NOTHING — including no PATH — which is closed harder than an agent session, and deliberately so: since t2197 an agent session also starts from an empty environment, but it always receives the toolchain names (PATH, HOME, locale, proxy, ...), its engine's sign-in names, the operator's CARTOGRAFO_SESSION_ENV and the skill's permissions.env; a shell node receives none of those, only the names listed here. The entries are names and are never interpolated: which of the operator's variables a command may read is not a decision a node's input gets to take"
         }
       }
     },

@@ -551,3 +551,18 @@ test('t2197 — the document says what permissions.env grants and what it never 
   assert.ok(doc.includes('CARTOGRAFO_SESSION_ENV'), 'the operator side of the same list is not named');
   assert.ok(doc.includes('CARTOGRAFO_TOKEN'), 'the one name that can never be declared is not named');
 });
+
+/* -------------------------------------------------------------------------- */
+/* t2228 — command.env_allowlist describes the closed agent environment too   */
+/* -------------------------------------------------------------------------- */
+
+test('t2228 — the env_allowlist description states the closed agent environment, not the legacy one', () => {
+  const schema = readJson(SCHEMA_PATH);
+  const description = schema.$defs.command.properties.env_allowlist.description;
+  assert.doesNotMatch(description, /legacy/i, 'agent sessions no longer inherit the environment since t2197');
+  assert.match(description, /agent session/i, 'the comparison with an agent session is gone');
+  assert.match(description, /empty/i, 'it does not say an agent session also starts empty');
+  for (const name of ['toolchain', 'sign-in', 'CARTOGRAFO_SESSION_ENV', 'permissions.env']) {
+    assert.ok(description.includes(name), `it does not name what an agent session receives: ${name}`);
+  }
+});

@@ -71,13 +71,23 @@ not intelligence.
 Two things to know before the first command. Both follow from what this is — a
 local orchestrator that hands a model a terminal — and not from a defect in it.
 
-**The agent inherits your whole shell environment.** `buildEnvironment`
-([`packages/runner/src/engine/command.ts`](packages/runner/src/engine/command.ts))
-puts the session's own overrides on top of the environment the server was started
-from and hands the result to the engine process. Every variable in that shell
-goes with it, including credentials for services that have nothing to do with
-this one. Start the server from a shell scoped to what the work needs, the way
-you would for anything you are about to give a terminal to.
+**The agent gets only the environment it was given, by a closed list.** An
+agent session starts from an empty environment
+([`packages/runner/src/engine/environment.ts`](packages/runner/src/engine/environment.ts)).
+It receives the toolchain names (`PATH`, `HOME`, locale, proxy, ...), the
+engine's own sign-in names (for claude-code, `CLAUDE_SESSION_VARIABLES` in
+[`packages/runner/src/engine/command.ts`](packages/runner/src/engine/command.ts)),
+and the names you declare. Declare names for every
+session of a runner in `CARTOGRAFO_SESSION_ENV`, as a comma list such as
+`CARTOGRAFO_SESSION_ENV=GIT_AUTHOR_NAME,GIT_AUTHOR_EMAIL,SSH_AUTH_SOCK`, or for one
+skill in its manifest's `permissions.env`. Git identity, `SSH_AUTH_SOCK` and
+cloud credentials are not passed unless declared. This is not an
+operating-system boundary: the session runs as your user, can read files under
+your `HOME`, sees the engine's sign-in keys, and a shell profile such as
+`~/.zshenv` can export variables back into its tools. Keep starting the runner
+from a shell scoped to what the work needs. The limits are in
+[`docs/formats/engine-adapter.md`](docs/formats/engine-adapter.md), "The closed
+session environment".
 
 **Session transcripts are stored as the agent printed them.** The `transcript`
 column ([`packages/core/src/repositories/session.ts`](packages/core/src/repositories/session.ts))

@@ -100,6 +100,23 @@ release.
 
 ### Changed
 
+- **Behaviour change — agent sessions no longer inherit the runner's
+  environment.** A claude-code, codex or copilot session (including the
+  surveyor's, the intake's and the synthesizer's) now starts from an empty
+  environment. It receives only a closed list: the toolchain names (`PATH`,
+  `HOME`, locale, proxy, ...), the engine's own sign-in names, the names the
+  operator lists in the new `CARTOGRAFO_SESSION_ENV`, and the skill's new
+  optional `permissions.env`, with `envOverrides` on top. `CARTOGRAFO_TOKEN` never
+  passes. **Upgrade step:** anything a session relied on inheriting must now be
+  declared in `CARTOGRAFO_SESSION_ENV` or `permissions.env`, including the git
+  identity variables (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+  `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`), `SSH_AUTH_SOCK` and cloud
+  credentials (`AWS_*`, Google, Azure). An invalid `CARTOGRAFO_SESSION_ENV` makes
+  `cartografo-runner` exit 2 at startup. The runner probe gains
+  `session_environment` (migration 0043), and the conformance kit gains C13
+  (closed environment), which cannot be skipped. The closure is not an
+  operating-system boundary: see `docs/formats/engine-adapter.md`, "The closed
+  session environment".
 - The block reason of a pending question is now English: `awaiting the answer to
   input request <id>`. A consumer that matched the old Portuguese sentence
   should read `block_code: input_request_pending` instead.

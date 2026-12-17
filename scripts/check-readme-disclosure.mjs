@@ -6,8 +6,8 @@
  * that hands a model the power to execute — and neither is a defect this gate
  * asks anybody to fix:
  *
- * - the agent inherits the operator's whole shell environment
- *   (`buildEnvironment`, `packages/runner/src/engine/command.ts`);
+ * - what environment the agent gets: since t2197 a closed list, not the
+ *   operator's whole shell (`buildEnvironment`, `packages/runner/src/engine/command.ts`);
  * - session transcripts are stored unredacted (the `transcript` column,
  *   `packages/core/src/repositories/session.ts`).
  *
@@ -42,7 +42,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-/** Where `buildEnvironment` merges the operator's environment into the session. */
+/** Where the claude-code `buildEnvironment` and its closed list live (t2197). */
 export const ENVIRONMENT_CITATION = 'packages/runner/src/engine/command.ts';
 
 /** Where the unredacted transcript is written down. */

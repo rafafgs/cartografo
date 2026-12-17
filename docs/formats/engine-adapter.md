@@ -7,7 +7,8 @@
 > `packages/runner/src/engine/codex-adapter.ts`, each certified by the
 > kit's cases against the fake engine — seven at the freeze, nine since the
 > inactivity watchdog added C9, ten since session continuation added C10
->, eleven since a prompt too big for the argv added C11, twelve since a closed tool surface added C12.
+>, eleven since a prompt too big for the argv added C11, twelve since a closed tool surface added C12,
+> thirteen since a closed session environment added C13.
 >
 > **A third adapter changed nothing.** `packages/runner/src/engine/copilot-adapter.ts`
 > (t675, GitHub Copilot CLI) implements this interface as written and passes the
@@ -332,10 +333,10 @@ export interface SessionSpec {
    * registry — documentation for whoever reads the manifest.
    *
    * `envAllowlist` names variables of the RUNNER'S OWN environment the child may
-   * read. Absent means it may read none of them, which is the opposite default
-   * from the full inheritance an agent session gets, and it is deliberate: an
-   * agent adapter has a documented, accepted legacy behaviour to preserve
-   * (`README.md`, "How to run it") and a shell node has none.
+   * read. Absent means it may read none of them. Since t2197 agent sessions are
+   * closed too, by their own lists (growth item 19); this list is the shell
+   * node's whole closure, and the operator's `CARTOGRAFO_SESSION_ENV` does not
+   * widen it.
    */
   readonly command?: {
     readonly argv: readonly string[];
@@ -411,6 +412,8 @@ literally cannot stop compiling because a permission policy came into being.
 export interface SessionPermissions {
   readonly filesystem: { readonly write: readonly string[] };
   readonly network: { readonly allowed: boolean; readonly domains?: readonly string[] };
+  /** Variable names this session may read on top of the closed lists (t2197, growth item 19). */
+  readonly env?: readonly string[];
 }
 ```
 
@@ -994,6 +997,26 @@ export interface EngineAdapter {
    * Static: no spawn, no file read.
    */
   auditToolSurface?(): Promise<ToolSurfaceAudit>;
+
+  /**
+   * Whether every session this engine opens starts from a closed environment,
+   * and what that does not cover (growth item 19). Optional in the method;
+   * absence is "unknown", never closed. Static, names only: no spawn, no file
+   * read, no value.
+   */
+  auditEnvironment?(): Promise<EnvironmentAudit>;
+}
+
+export interface EnvironmentAudit {
+  readonly engine: string;
+  readonly closed: boolean;
+  readonly mechanism: string;
+  /** The engine's built-in list: the toolchain names plus its own sign-in names. */
+  readonly passed: readonly string[];
+  /** The operator's `CARTOGRAFO_SESSION_ENV` names, sorted and deduplicated. */
+  readonly declared: readonly string[];
+  readonly notClosed: readonly string[];
+  readonly reason: string | null;
 }
 ```
 
@@ -1097,6 +1120,7 @@ keeps arriving when there is too much content to fit where it usually goes.
 | **C10 — session continuation** | One session, and then another with `resumeFrom` holding the `engineRef` the first reported, in the SAME `workingDir`. The case reads `capabilities().hasResume` and demands the corresponding outcome — it never hard-codes which adapter is running. | Declaring `hasResume`: the ref reaches the **process** by some legitimate path (C2's discipline — inspecting the `SessionSpec` would test the test), the continued session completes, and the local handle is ANOTHER one, because the ref belongs to the engine and the handle to the adapter. Not declaring it: `startSession` rejects with `SessionStartError` **before the spawn** — no process, no sidecar, no `onFinished`. |
 | **C11 — a prompt too big for the argv** | `instructions` + `prompt` summing ~300 KB, with a short, unique marker inside the `prompt`. The size is chosen to pass both real operating-system ceilings at once: 128 KiB per argument on Linux (`MAX_ARG_STRLEN`) and the whole argv+envp block on macOS (`ARG_MAX`). | The session reaches a terminal status with no spawn failure — the failure mode here is the `spawn` dying with `E2BIG` before there is a session to report anything at all. The marker reaches the **process** by some legitimate path (C2's discipline, and the same four paths), and the content is **not** in the `argv`: an adapter that merely fitted inside the CI machine's ceiling would pass the case and break on the next machine. Which channel it uses is the adapter's decision, and the case demands none. |
 | **C12 — closed tool surface** | One session whose spec lists no `mcpServers`, run against the fake engine with its record on and exit code 0. The case waits for the end with the kit's usual deadline, requires `completed`, reads the record, and calls `requireClosedToolSurface` with the recorded argv and environment. | `adapter.auditToolSurface()` exists (an absent method is a failure, never a skip) and answers the declared shape: `engine` equals `engineName`, `closed` is exactly `true`, `mechanism` is non-blank, `closedBy` is an array of non-blank strings, `outside` is empty, `notClosed` is an array of strings, `reason` is `null`. Every `closedBy` entry is evidenced in what the process received: an argv element equal to it (or starting `<entry>=`), or an environment variable name equal to it. An empty `closedBy` passes only with `KitOptions.noModelSession`, the stated reason that the engine runs no model session. C12 cannot be listed in `KitOptions.skip`: `runConformanceKit` throws. |
+| **C13 — closed environment** | Two canaries with random names (a credential and a secret) are set in `process.env` BEFORE the adapter is built; one session runs against the fake engine with its record on and exit code 0; the environment is restored in `finally`. The case requires `completed` and calls `requireClosedEnvironment` with everything the process received. | `adapter.auditEnvironment()` exists (absent is a failure) and answers the declared shape: `engine` equals `engineName`, `closed` is exactly `true`, `mechanism` is non-blank, `passed`, `declared` and `notClosed` are arrays of strings, `reason` is `null`. Neither canary's name nor value appears in the argv, the environment (keys or values), stdin or any file the adapter wrote. C13 cannot be listed in `KitOptions.skip`: `runConformanceKit` throws. |
 
 Notes on running it:
 
@@ -1157,6 +1181,68 @@ node (measured: 110 tools, 82 of them MCP, on a headless `claude` session; item
   complete or that `mechanism` is true, and does not close skills, slash
   commands, plugins, agents or hooks. C12 cannot be skipped: an exemption by one
   line in `KitOptions.skip` would make the audit optional again.
+
+### The closed session environment
+
+Since t2197 an agent session starts from an **empty** environment and receives
+only a closed list of variable names (`packages/runner/src/engine/environment.ts`).
+Before it, each agent adapter spread the runner's whole environment into the
+engine process. The pieces:
+
+- **The lists.** The toolchain names (`PATH`, `HOME`, the temp dirs, user and
+  shell, locale, `TERM`, `TZ`, the `XDG_*` dirs, the proxy variables in both
+  cases, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and the Windows
+  system names), plus each engine's own exported list
+  (`CLAUDE_SESSION_VARIABLES`, `CODEX_SESSION_VARIABLES`,
+  `COPILOT_SESSION_VARIABLES`): its sign-in keys, endpoint and model settings.
+  No list holds `SSH_AUTH_SOCK`, `GIT_*` or any cloud provider's credentials.
+  Matching is by exact name; on Windows it is case-insensitive and keeps the
+  base's spelling.
+- **The two declarations.** The operator's `CARTOGRAFO_SESSION_ENV` (a comma
+  list read from the runner's environment, never itself passed) and the skill's
+  `permissions.env` (`SessionPermissions.env`). An entry that is not a variable
+  name, or is `CARTOGRAFO_TOKEN`, is refused, never skipped: `cartografo-runner`
+  exits 2 at startup with one stderr line naming the entry's position, and an
+  adapter used outside the CLI rejects `startSession` with `session environment
+  invalid: ` before any spawn. No refusal prints what follows an `=`.
+- **What still wins.** `envOverrides` is laid on top. `CARTOGRAFO_TOKEN` is
+  removed from both the inherited part and `envOverrides`. A listed codex MCP
+  server's env is merged as given. Copilot still sets `COPILOT_AUTO_UPDATE=false`,
+  removes `COPILOT_ALLOW_ALL` and sets its per-session `COPILOT_HOME`.
+- **The shell engine** was already closed by `command.env_allowlist`, and
+  nothing about it changed. Its audit says so, with empty `passed` and `declared`.
+- **The audit and C13.** `auditEnvironment()` is the static claim and the probe's
+  `session_environment`. C13 holds it against a real fake-engine session with
+  two canaries planted in the runner's environment.
+
+**Limits — what this closure is not:**
+
+- **Not an operating-system boundary.** The process runs as the operator's user
+  and can read whatever that user can read. The closure decides what the
+  environment hands it, nothing more.
+- **Files under `HOME` are still readable**: credential files, `~/.aws`,
+  `~/.ssh`, `~/.config/gh`, `~/.netrc`, the engines' own config.
+- **The engine's sign-in keys are visible** to the session and to every command
+  its tools run. That includes the copilot list's `GH_TOKEN` and `GITHUB_TOKEN`,
+  which are general GitHub tokens, not Copilot-only ones.
+- **A proxy URL may carry a password** (`https://user:pass@proxy`), and the proxy
+  variables are on the toolchain list.
+- **Shell profile files can bring variables back.** Measured on claude-code
+  2.1.351 (`docs/research/session-environment-measurements.md`): the Bash tool's
+  zsh reads `.zshenv` and its exports reach the command; `.zprofile`, `.zshrc`
+  and `BASH_ENV` did not. The bash files under `HOME` were not measured, and
+  neither were codex or copilot. That is why every agent audit lists `shell
+  profile files` in `notClosed`.
+- **Stdio MCP servers inherit the closed set only**, plus their own declared
+  env. A server that read a variable from the operator's shell gets it only if
+  it is declared.
+
+**Upgrade step.** Anything a session relied on inheriting now has to be
+declared, in `CARTOGRAFO_SESSION_ENV` (for every session of that runner) or in
+the skill's `permissions.env`. That includes the git identity variables
+(`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`,
+`GIT_COMMITTER_EMAIL`), `SSH_AUTH_SOCK` and cloud credentials (`AWS_*`, Google,
+Azure).
 
 ## Feasibility: a second CLI
 
@@ -2175,6 +2261,21 @@ and the kit's C2, which verifies it by what the process received.
       (measurement 9), so the audit does not claim them. `--ignore-user-config`
       exists on `codex exec` and `codex review` only (measurement 8), so
       discovery (`codex mcp list --json`) is unchanged and runs without it.
+
+19. **A session gets only the environment it was given, by a closed list**
+    (2026-12-17; t2197). Additive and optional, like item 18:
+    `auditEnvironment?(): Promise<EnvironmentAudit>` with `{ engine, closed,
+    mechanism, passed, declared, notClosed, reason }`, and
+    `SessionPermissions.env`. The three agent adapters build every session's
+    environment from an empty object (see "The closed session environment" under
+    the kit), take a `baseEnvironment` option (default `process.env`, read at
+    each session), and answer the audit with `notClosed: ['files under HOME',
+    'shell profile files', 'engine sign-in keys']`. The shell adapter answers
+    `closed: true` with empty `passed` and `declared`, its mechanism naming
+    `command.env_allowlist`. The conformance kit gains C13, which cannot be
+    skipped. The probe carries `session_environment`, shaped like
+    `tool_surface`. This reverses the accepted legacy behaviour item 11 recorded:
+    agent sessions no longer inherit the operator's whole shell.
 
 **Rejected — a richer `SessionStatus`.** Codex and Claude Code both have
 quota/limit states of their own (the `Reconnecting... n/5` above is one of them).

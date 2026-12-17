@@ -602,7 +602,7 @@ export function createClaudeCodeDispatch(
       } else if (request === null && refusedReport) {
         await blockForOutputSchemaRefusal(call, job, session.id, verdict.outputSchemaError ?? []);
       } else if (request === null && dirtyDespiteCompleted) {
-        await blockForUncommittedWork(call, job, worktree.path, session.id);
+        await blockForUncommittedWork(call, job, worktree.path, session.id, tree.report);
       }
 
       // And here is where a traversal stops needing an operator (FR7-FR10).

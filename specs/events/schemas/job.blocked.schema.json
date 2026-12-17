@@ -87,7 +87,59 @@
           "examples": [{"node_id": "review", "session_id": 31}]
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": ["code"],
+            "properties": {
+              "code": {
+                "const": "uncommitted_work"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": ["object", "null"],
+                "properties": {
+                  "uncommitted": {
+                    "type": ["array", "null"],
+                    "maxItems": 20,
+                    "description": "The dirty files of the retained tree, tracked ones first. Null when unknown.",
+                    "items": {
+                      "type": "object",
+                      "required": ["status", "path"],
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "description": "The two-character porcelain XY code, verbatim."
+                        },
+                        "path": {
+                          "type": "string",
+                          "description": "Relative to the worktree root."
+                        }
+                      }
+                    }
+                  },
+                  "uncommitted_total": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "description": "How many dirty files there were before the list was cut. Null when unknown."
+                  },
+                  "session_commits": {
+                    "type": ["integer", "null"],
+                    "minimum": 0,
+                    "description": "How many commits the session made. Null when it could not be measured."
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

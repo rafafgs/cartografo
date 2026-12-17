@@ -138,6 +138,15 @@
             "allowed": { "type": "boolean" },
             "domains": { "type": "array", "items": { "type": "string" } }
           }
+        },
+        "env": {
+          "type": "array",
+          "description": "variable NAMES (never values) this skill's agent sessions may receive on top of the runner's closed lists (t2197): the toolchain list, the engine's sign-in list and the operator's CARTOGRAFO_SESSION_ENV. Optional; a manifest without it keeps its hash. CARTOGRAFO_TOKEN, the control plane's credential, is refused in any case",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "not": { "pattern": "^[Cc][Aa][Rr][Tt][Oo][Gg][Rr][Aa][Ff][Oo]_[Tt][Oo][Kk][Ee][Nn]$" }
+          }
         }
       }
     },

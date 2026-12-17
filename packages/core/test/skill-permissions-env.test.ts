@@ -98,7 +98,9 @@ test('t2197 AT14 — a non-list, an entry with = and CARTOGRAFO_TOKEN are refuse
   const cases: unknown[] = ['GIT_AUTHOR_NAME', ['GIT_AUTHOR_NAME=someone'], ['CARTOGRAFO_TOKEN'], ['1BAD'], [''], [7]];
   for (const [index, env] of cases.entries()) {
     const refused = await post(ctx, manifest(`2.0.${index}`, { ...BASE_PERMISSIONS, env }));
-    assert.equal(refused.status, 400, `${JSON.stringify(env)}: ${JSON.stringify(refused.body)}`);
+    // The registry's one status for a manifest it refuses (skill-routes.test.ts).
+    assert.equal(refused.status, 422, `${JSON.stringify(env)}: ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body.error, 'manifest_rejected');
     const reason = [refused.body.error, ...(refused.body.details ?? [])].join('\n');
     assert.ok(reason.includes('permissions.env'), `${JSON.stringify(env)}: names the field — ${reason}`);
     assert.ok(!reason.includes('someone'), 'the text after = is never repeated');

@@ -74,6 +74,7 @@ import {
   requestRunnerRecheck,
   type McpOrigin,
   type ProbeReport,
+  type ProbeSessionEnvironment,
   type ProbeToolSurface,
 } from '../repositories/runner-probes.ts';
 import {
@@ -155,6 +156,73 @@ function readToolSurface(value: unknown): { toolSurface: ProbeToolSurface } | { 
       mechanism: value.mechanism,
       closed_by: lists.closed_by,
       outside: (value.outside as Array<{ name: string }>).map((entry) => ({ name: entry.name })),
+      not_closed: lists.not_closed,
+      reason: typeof value.reason === 'string' ? value.reason : null,
+    },
+  };
+}
+
+/**
+ * Reads the `session_environment` half of a probe (t2197), with the rules of
+ * {@link readToolSurface}: an omitted key is an older runner and is stored as
+ * `{supported: false}` (unknown, never closed), which also replaces a stored
+ * audit; a supported audit has to say `closed` itself; extra keys on an
+ * unsupported answer are ignored. Names only — nothing here is a value.
+ *
+ * @param value The `session_environment` key of the body (untrusted); `undefined` when absent.
+ * @returns The value to store, or the refusal to answer with.
+ */
+function readSessionEnvironment(
+  value: unknown,
+): { sessionEnvironment: ProbeSessionEnvironment } | { refusal: Refusal } {
+  if (value === undefined) return { sessionEnvironment: { supported: false } };
+
+  const fail = (field: string, message: string): { refusal: Refusal } => ({ refusal: { field, message } });
+  if (!isObject(value)) {
+    return fail(
+      'session_environment',
+      'session_environment, when sent, has to be an object — {"supported": false} says the engine cannot audit',
+    );
+  }
+  if (typeof value.supported !== 'boolean') {
+    return fail(
+      'session_environment.supported',
+      'session_environment.supported has to be a boolean — an engine that cannot audit its session environment is not one that is closed',
+    );
+  }
+  if (!value.supported) return { sessionEnvironment: { supported: false } };
+
+  if (typeof value.closed !== 'boolean') {
+    return fail(
+      'session_environment.closed',
+      'session_environment.closed has to be a boolean when session_environment.supported is true',
+    );
+  }
+  if (typeof value.mechanism !== 'string' || value.mechanism.trim() === '') {
+    return fail(
+      'session_environment.mechanism',
+      'session_environment.mechanism has to be a non-empty string — how the environment is closed, in words',
+    );
+  }
+  const lists: Record<'passed' | 'declared' | 'not_closed', string[]> = { passed: [], declared: [], not_closed: [] };
+  for (const key of ['passed', 'declared', 'not_closed'] as const) {
+    const list = value[key];
+    if (!Array.isArray(list) || !list.every((item) => typeof item === 'string' && item.trim() !== '')) {
+      return fail(`session_environment.${key}`, `session_environment.${key} has to be a list of non-empty strings`);
+    }
+    lists[key] = [...(list as string[])];
+  }
+  if (value.reason !== undefined && value.reason !== null && typeof value.reason !== 'string') {
+    return fail('session_environment.reason', 'session_environment.reason, when sent, has to be a string or null');
+  }
+
+  return {
+    sessionEnvironment: {
+      supported: true,
+      closed: value.closed,
+      mechanism: value.mechanism,
+      passed: lists.passed,
+      declared: lists.declared,
       not_closed: lists.not_closed,
       reason: typeof value.reason === 'string' ? value.reason : null,
     },
@@ -262,6 +330,9 @@ function readProbeReport(body: unknown): { report: ProbeReport } | { refusal: Re
   const toolSurface = readToolSurface(root.tool_surface);
   if ('refusal' in toolSurface) return toolSurface;
 
+  const sessionEnvironment = readSessionEnvironment(root.session_environment);
+  if ('refusal' in sessionEnvironment) return sessionEnvironment;
+
   const workspace = isObject(root.workspace) ? root.workspace : undefined;
   if (workspace === undefined) {
     return {
@@ -297,6 +368,7 @@ function readProbeReport(body: unknown): { report: ProbeReport } | { refusal: Re
       },
       mcp: discovery,
       tool_surface: toolSurface.toolSurface,
+      session_environment: sessionEnvironment.sessionEnvironment,
       workspace: {
         working_dir: workspace.working_dir as string,
         working_dir_resolved: workspace.working_dir_resolved as string,

@@ -100,6 +100,26 @@ export type ProbeToolSurface =
       reason: string | null;
     };
 
+/**
+ * The adapter's static session-environment audit, or the fact that it cannot
+ * answer (t2197).
+ *
+ * `{supported: false}` means UNKNOWN — no method, a failed call or an older
+ * runner — and must never be read as closed. Names only: `passed` is the
+ * engine's built-in list, `declared` the operator's; no value is ever held.
+ */
+export type ProbeSessionEnvironment =
+  | { supported: false }
+  | {
+      supported: true;
+      closed: boolean;
+      mechanism: string;
+      passed: string[];
+      declared: string[];
+      not_closed: string[];
+      reason: string | null;
+    };
+
 /** The two directories a runner was pointed at, as they really are on disk. */
 export interface ProbeWorkspace {
   working_dir: string;
@@ -124,6 +144,7 @@ export interface ProbeReport {
   cli: ProbeCli;
   mcp: ProbeMcp;
   tool_surface: ProbeToolSurface;
+  session_environment: ProbeSessionEnvironment;
   workspace: ProbeWorkspace;
 }
 
@@ -154,6 +175,8 @@ interface ProbeRow {
   mcp_resolved_at: string | null;
   tool_surface_supported: number;
   tool_surface: string | null;
+  session_environment_supported: number;
+  session_environment: string | null;
   working_dir: string;
   working_dir_resolved: string;
   is_git_repo: number;
@@ -167,6 +190,7 @@ interface ProbeRow {
 const PROBE_COLUMNS =
   'runner_id, cli_available, cli_version, cli_authenticated, mcp_supported, mcp_servers,' +
   ' mcp_origin, mcp_resolved_at, tool_surface_supported, tool_surface,' +
+  ' session_environment_supported, session_environment,' +
   ' working_dir, working_dir_resolved, is_git_repo,' +
   ' worktrees_root, worktrees_root_resolved, worktrees_root_exists, worktrees_root_writable,' +
   ' reported_at';
@@ -192,6 +216,29 @@ function toToolSurface(row: ProbeRow): ProbeToolSurface {
     mechanism: audit.mechanism,
     closed_by: audit.closed_by,
     outside: audit.outside,
+    not_closed: audit.not_closed,
+    reason: audit.reason,
+  };
+}
+
+/**
+ * The session-environment half of a row (t2197), read like the tool surface:
+ * the JSON column is parsed only when the flag says there is an audit.
+ */
+function toSessionEnvironment(row: ProbeRow): ProbeSessionEnvironment {
+  if (!asBoolean(row.session_environment_supported) || row.session_environment === null) {
+    return { supported: false };
+  }
+  const audit = JSON.parse(row.session_environment) as Omit<
+    Extract<ProbeSessionEnvironment, { supported: true }>,
+    'supported'
+  >;
+  return {
+    supported: true,
+    closed: audit.closed,
+    mechanism: audit.mechanism,
+    passed: audit.passed,
+    declared: audit.declared,
     not_closed: audit.not_closed,
     reason: audit.reason,
   };
@@ -226,6 +273,7 @@ function toProbe(row: ProbeRow): RunnerProbe {
         }
       : { supported: false },
     tool_surface: toToolSurface(row),
+    session_environment: toSessionEnvironment(row),
     workspace: {
       working_dir: row.working_dir,
       working_dir_resolved: row.working_dir_resolved,
@@ -260,13 +308,15 @@ export function reportRunnerProbe(
   const timestamp = now();
   const mcp = report.mcp;
   const toolSurface = report.tool_surface;
+  const sessionEnvironment = report.session_environment;
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO runner_probe (${PROBE_COLUMNS})
        VALUES (@runner_id, @cli_available, @cli_version, @cli_authenticated, @mcp_supported,
                @mcp_servers, @mcp_origin, @mcp_resolved_at, @tool_surface_supported,
-               @tool_surface, @working_dir, @working_dir_resolved,
+               @tool_surface, @session_environment_supported, @session_environment,
+               @working_dir, @working_dir_resolved,
                @is_git_repo, @worktrees_root, @worktrees_root_resolved, @worktrees_root_exists,
                @worktrees_root_writable, @reported_at)
        ON CONFLICT(runner_id) DO UPDATE SET
@@ -279,6 +329,8 @@ export function reportRunnerProbe(
          mcp_resolved_at = excluded.mcp_resolved_at,
          tool_surface_supported = excluded.tool_surface_supported,
          tool_surface = excluded.tool_surface,
+         session_environment_supported = excluded.session_environment_supported,
+         session_environment = excluded.session_environment,
          working_dir = excluded.working_dir,
          working_dir_resolved = excluded.working_dir_resolved,
          is_git_repo = excluded.is_git_repo,
@@ -309,6 +361,17 @@ export function reportRunnerProbe(
             outside: toolSurface.outside,
             not_closed: toolSurface.not_closed,
             reason: toolSurface.reason,
+          })
+        : null,
+      session_environment_supported: sessionEnvironment.supported ? 1 : 0,
+      session_environment: sessionEnvironment.supported
+        ? JSON.stringify({
+            closed: sessionEnvironment.closed,
+            mechanism: sessionEnvironment.mechanism,
+            passed: sessionEnvironment.passed,
+            declared: sessionEnvironment.declared,
+            not_closed: sessionEnvironment.not_closed,
+            reason: sessionEnvironment.reason,
           })
         : null,
       working_dir: report.workspace.working_dir,

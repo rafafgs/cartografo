@@ -277,6 +277,37 @@ is why the verification gate runs the suite **again**, instead of reading the
 `filesystem` (`read`, `write`) and `network` (`allowed`, `domains` optional).
 Both required: the absence of a declaration is never read as "may do anything".
 
+A third axis, `env`, is optional (t2197): a list of variable **names** this
+skill's agent sessions may receive on top of what the runner already passes.
+Since t2197 an agent session starts from an empty environment and receives only
+a closed list — the toolchain names (`PATH`, `HOME`, locale, proxy, ...), the
+engine's own sign-in names, and whatever the operator declared in
+`CARTOGRAFO_SESSION_ENV` on the runner. `permissions.env` is the skill's half of
+that declaration: a skill that commits with the operator's git identity says
+`"env": ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+"GIT_COMMITTER_EMAIL"]`, and the runner passes those names when the runner
+carries them — never a value written in the manifest.
+
+```json
+"permissions": {
+  "filesystem": { "read": ["**"], "write": ["**"] },
+  "network": { "allowed": false },
+  "env": ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"]
+}
+```
+
+- Each entry matches `^[A-Za-z_][A-Za-z0-9_]*$`; `NAME=value` is refused, and the
+  refusal never repeats what came after the `=`.
+- `CARTOGRAFO_TOKEN`, in any case, is refused: it is the control plane's
+  credential, and no session ever receives it.
+- It is inside `permissions`, so inside the pin: adding or changing it moves the
+  hash and brings the skill back to review. A manifest without the field keeps
+  the hash it always had.
+- Import and the SKILL.md derivation never add it: widening a session's
+  environment is a human decision, like every other permission.
+- It applies to agent sessions. A deterministic skill's command keeps receiving
+  exactly its `command.env_allowlist`.
+
 - Path patterns are globs. A **relative** glob is resolved from the root of the
   session's workspace; an **absolute** glob is literal (the example gate uses
   `/tmp/cartografo/**` as a scratch area precisely because it cannot write in the

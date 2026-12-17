@@ -271,10 +271,12 @@ test(
       // carries a runner's tool-surface audit on its probe.
       // ...and t1974 with `0042_runner_tool_surface.sql` — the column pair that
       // carries a runner's tool-surface audit on its probe.
+      // ...and t2197 with `0043_runner_session_environment.sql` — the column pair
+      // that carries a runner's session-environment audit on its probe.
       assert.equal(
         first.readiness.migrationsApplied,
-        42,
-        'a brand-new database applies the forty-two migrations the package ships',
+        43,
+        'a brand-new database applies the forty-three migrations the package ships',
       );
       assert.equal(typeof first.readiness.url, 'string');
       assert.equal(

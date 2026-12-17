@@ -426,6 +426,45 @@ function checkPermissions(permissions: unknown, problems: string[]): void {
   if (!isObject(network) || typeof network.allowed !== 'boolean') {
     problems.push('permissions.network: has to declare "allowed" as true or false');
   }
+
+  checkPermissionsEnv(permissions.env, problems);
+}
+
+/** What a variable name is, for `permissions.env` (t2197). */
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** The control plane's own credential, which no session may ever receive. */
+const CONTROL_PLANE_TOKEN = 'CARTOGRAFO_TOKEN';
+
+/**
+ * `permissions.env` (t2197): the variable NAMES this skill's sessions may
+ * receive on top of the runner's closed lists. Optional; when present, a list
+ * of names, none of them `CARTOGRAFO_TOKEN`.
+ *
+ * A problem names the entry by position, and repeats the entry only when it is
+ * a valid name: an entry written as `NAME=value` must not have its value echoed
+ * into a response or a log.
+ */
+function checkPermissionsEnv(env: unknown, problems: string[]): void {
+  if (env === undefined) return;
+  if (!Array.isArray(env)) {
+    problems.push('permissions.env: has to be a list of variable names');
+    return;
+  }
+  env.forEach((entry: unknown, index) => {
+    const position = `permissions.env[${String(index)}]`;
+    if (typeof entry !== 'string') {
+      problems.push(`${position}: has to be a variable name (a string)`);
+    } else if (!VARIABLE_NAME.test(entry)) {
+      const before = entry.split('=')[0] ?? '';
+      const named = entry.includes('=') && VARIABLE_NAME.test(before) ? ` ("${before}" followed by "=")` : '';
+      problems.push(
+        `${position}${named}: is not a variable name — letters, digits and "_", not starting with a digit; a value never goes in a manifest`,
+      );
+    } else if (entry.toUpperCase() === CONTROL_PLANE_TOKEN) {
+      problems.push(`${position}: ${CONTROL_PLANE_TOKEN} is the control plane's credential and never reaches a session`);
+    }
+  });
 }
 
 /** The pin, recomputed from the content — never taken from the payload (D4). */

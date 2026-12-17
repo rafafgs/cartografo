@@ -148,14 +148,14 @@ test('t1282 AT29 — migration 0039 adds a nullable capability column and old ro
   assert.equal(row.capability, null, 'a row from before the column reads null, with no backfill');
 });
 
-test('t1282 AT30 — the pinned migration counts read forty-two', () => {
+test('t1282 AT30 — the pinned migration counts read forty-three', () => {
   const root = path.resolve(import.meta.dirname);
   for (const [file, pattern] of [
-    ['migrate.test.ts', /applied\.length,\s*\n?\s*42,/],
-    ['migrate.test.ts', /schema_migrations'\),\s*\n?\s*42,/],
-    ['startup.test.ts', /migrationsApplied,\s*\n?\s*42,/],
+    ['migrate.test.ts', /applied\.length,\s*\n?\s*43,/],
+    ['migrate.test.ts', /schema_migrations'\),\s*\n?\s*43,/],
+    ['startup.test.ts', /migrationsApplied,\s*\n?\s*43,/],
   ] as const) {
-    assert.match(readFileSync(path.join(root, file), 'utf8'), pattern, `${file} pins 42`);
+    assert.match(readFileSync(path.join(root, file), 'utf8'), pattern, `${file} pins 43`);
   }
-  assert.equal(listMigrations(MIGRATIONS_DIR).length, 42, 'and the package ships exactly 42');
+  assert.equal(listMigrations(MIGRATIONS_DIR).length, 43, 'and the package ships exactly 43');
 });

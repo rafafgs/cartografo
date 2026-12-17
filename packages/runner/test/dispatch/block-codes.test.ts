@@ -382,6 +382,8 @@ interface Scenario {
   end?: (listener: SessionListener) => void;
   dirtyTree?: boolean;
   advanceMainLine?: (commit: string) => Promise<void>;
+  /** What `PATCH /v1/sessions/:id/finish` answers; accepted by default. */
+  finishAnswer?: unknown;
 }
 
 /** One dispatch of job 1 on node `build`; answers the blocks it posted. */
@@ -418,7 +420,7 @@ async function dispatched(scenario: Scenario): Promise<Posted[]> {
     if (route === 'GET /v1/jobs/1/external-calls') return answer(200, { external_calls: [] });
     if (route === 'POST /v1/jobs/1/external-calls') return answer(201, { id: 1 });
     if (route === 'POST /v1/sessions') return answer(201, { id: SESSION_ID });
-    if (method === 'PATCH') return answer(200, { output_accepted: true });
+    if (method === 'PATCH') return answer(200, scenario.finishAnswer ?? { output_accepted: true });
     if (route === 'POST /v1/jobs/1/blocks') {
       recorded.push(JSON.parse(String(init?.body)));
       return answer(200, job);
@@ -485,7 +487,7 @@ test('AT17 — a question and a missing route at a never node post their own cod
   });
   assert.equal(asked.length, 1);
   assert.equal(asked[0].code, 'question_at_never_node');
-  assert.deepEqual(asked[0].data, { node_id: 'build', session_id: SESSION_ID });
+  assert.deepEqual(asked[0].data, { node_id: 'build', session_id: SESSION_ID, question: 'which one?' });
   assert.ok(asked[0].reason.includes('which one?'), asked[0].reason);
 
   const routed = await dispatched({
@@ -501,6 +503,61 @@ test('AT17 — a question and a missing route at a never node post their own cod
     observed_result: 'maybe',
     edge_conditions: ['pass', 'fail'],
   });
+});
+
+const request = (question: string): string[] => ['```input-request', JSON.stringify({ question }), '```'];
+
+const NEVER = { escalation_policy: 'never' };
+
+test('t2199 AT3 — of two blocks in one session, the last one is the reason', async () => {
+  const blocks = await dispatched({
+    node: NEVER,
+    lines: [...request('the first reason'), ...request('the second reason')],
+  });
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].code, 'question_at_never_node');
+  assert.equal(blocks[0].data?.question, 'the second reason');
+});
+
+test('t2199 AT4 — data.question is bounded to 2000 characters and the sentence is not', async () => {
+  const long = `${'a'.repeat(1998)}${'b'.repeat(502)}`;
+  const cut = await dispatched({ node: NEVER, lines: request(long) });
+  const question = String(cut[0].data?.question);
+  assert.equal(question.length, 2000);
+  assert.equal(question, `${long.slice(0, 1999)}…`);
+  assert.ok(cut[0].reason.includes(long), 'the reason carries the whole question');
+
+  const exact = 'c'.repeat(2000);
+  const whole = await dispatched({ node: NEVER, lines: request(exact) });
+  assert.equal(whole[0].data?.question, exact);
+});
+
+test('t2199 AT5 — a session that writes the block and then fails still carries it', async () => {
+  const blocks = await dispatched({
+    node: NEVER,
+    lines: request('the repository is missing'),
+    end: (listener) => listener.onFinished('failed', 1),
+  });
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].code, 'question_at_never_node');
+  assert.equal(blocks[0].data?.question, 'the repository is missing');
+});
+
+test('t2199 FR9 — a never node with no valid block is unchanged', async () => {
+  for (const lines of [[], request('')]) {
+    const blocks = await dispatched({
+      node: NEVER,
+      lines,
+      finishAnswer: { output_accepted: false, output_schema_error: ['/text is required'] },
+    });
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].code, 'output_schema_refused');
+    assert.deepEqual(blocks[0].data, {
+      node_id: 'build',
+      session_id: SESSION_ID,
+      problems: ['/text is required'],
+    });
+  }
 });
 
 test('AT18 — a dispatch carries the real session id', async () => {

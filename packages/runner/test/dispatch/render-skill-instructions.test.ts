@@ -426,22 +426,42 @@ async function renderPolicy(policy: string | undefined): Promise<string> {
   return rendered.instructions;
 }
 
-test('t167 — a "never" node is told it has nobody to ask, and never how to ask', async () => {
+test('t167, t2199 — a "never" node is told nobody will answer, and to end with its reason', async () => {
   const { NEVER_ESCALATION_PROTOCOL } = await loadModule();
   const text = await renderPolicy('never');
 
   assert.ok(
-    text.includes(NEVER_ESCALATION_PROTOCOL),
-    'the session has to be told, in words, that this node has nobody to ask',
+    text.endsWith(`\n\n---\n\n${NEVER_ESCALATION_PROTOCOL}`),
+    'the rendered prompt ends with the paragraph (t261)',
   );
-  assert.ok(
-    !text.includes('```input-request'),
-    'and it must not be handed the template for a block the runner will not turn into a question',
+  assert.equal(
+    NEVER_ESCALATION_PROTOCOL.split('```input-request').length - 1,
+    1,
+    'exactly one block is asked for',
   );
-  assert.ok(
-    !NEVER_ESCALATION_PROTOCOL.includes('```input-request'),
-    'the paragraph itself is what replaces the fence, not something that carries it',
+  assert.ok(NEVER_ESCALATION_PROTOCOL.includes('"question"'));
+  for (const key of ['"context"', '"options"', '"recommendation"', '"default"']) {
+    assert.ok(!NEVER_ESCALATION_PROTOCOL.includes(key), `${key} is not asked of this node`);
+  }
+  assert.ok(NEVER_ESCALATION_PROTOCOL.includes('INSTEAD of the result block'));
+  assert.ok(!NEVER_ESCALATION_PROTOCOL.includes('in the node result'));
+});
+
+test('t2199 AT6 — a "never" gate is pointed at the input-request block, not at a failure report', async () => {
+  const { renderSkillInstructions, NEVER_ESCALATION_PROTOCOL } = await loadModule();
+  const resolved = resolvedNode(TWO_EDGES);
+  (resolved.node as unknown as Record<string, unknown>).escalation_policy = 'never';
+  const rendered = await renderSkillInstructions(
+    resolved,
+    (await makeReader(registeredSkill())).read,
+    {},
   );
+  assert.ok(rendered !== null);
+
+  const routing = rendered.instructions.split(NEVER_ESCALATION_PROTOCOL)[0];
+  assert.ok(routing.includes('`input-request` block'), 'the routing paragraph names the block');
+  assert.ok(!routing.includes('```input-request'), 'and carries no fence of its own');
+  assert.ok(!rendered.instructions.includes('report that as a failure of the'));
 });
 
 test('t167 — an "always" node keeps the block and is told to use it before closing', async () => {

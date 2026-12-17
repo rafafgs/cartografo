@@ -379,6 +379,28 @@ test('t1716 — job.blocked.data.code is a closed enum with null, and the taxono
   assert.deepEqual(missing, [], `codes with no entry in taxonomy.md: ${missing.join(', ')}`);
 });
 
+test('t2199 — question_at_never_node declares a bounded, optional data.question', () => {
+  const event = readSchema('job.blocked.schema.json').properties.data;
+
+  assert.deepEqual(event.if, {
+    required: ['code'],
+    properties: { code: { const: 'question_at_never_node' } },
+  });
+  assert.deepEqual(event.then, {
+    properties: {
+      data: {
+        type: ['object', 'null'],
+        properties: { question: { type: 'string', maxLength: 2000 } },
+      },
+    },
+  });
+
+  const doc = readFileSync(fileURLToPath(new URL('../taxonomy.md', import.meta.url)), 'utf8');
+  const row = doc.split('\n').find((line) => line.startsWith('| `question_at_never_node` |'));
+  assert.ok(row, 'taxonomy.md has no row for question_at_never_node');
+  assert.ok(row.includes('`question`'), row);
+});
+
 test('no schema describes an update or a delete of an event (append-only)', () => {
   for (const file of schemaFiles()) {
     const raw = readFileSync(join(SCHEMAS_DIR, file), 'utf8').toLowerCase();

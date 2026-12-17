@@ -3863,6 +3863,26 @@ test("t167 — a node with nobody to ask blocks the work instead of raising a qu
       assert.equal(after.blocked, true, "the work stops all the same");
       assert.equal(after.block_reason, reason);
       assert.equal(after.current_node_id, "implementar", "and it never advanced past the node that got stuck");
+
+      // t2199: the session's own reason travels as data, on the job and on the event.
+      const sessionId = (blocks[0].data as { session_id: number }).session_id;
+      const data = { node_id: "implementar", session_id: sessionId, question: ESCALATION.question };
+      const { block_code, block_data } = after as Work & { block_code?: unknown; block_data?: unknown };
+      assert.equal(block_code, "question_at_never_node");
+      assert.deepEqual(block_data, data);
+      assert.equal(typeof sessionId, "number");
+
+      const { events } = await api<{ events: Array<{ type: string; data: { data?: unknown } }> }>(
+        baseUrl,
+        "GET",
+        `/v1/jobs/${job.id}/events`,
+        undefined,
+        200,
+        token,
+      );
+      const blocked = events.filter((event) => event.type === "job.blocked");
+      assert.equal(blocked.length, 1);
+      assert.deepEqual(blocked[0].data.data, data);
     },
   );
 

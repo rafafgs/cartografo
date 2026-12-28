@@ -876,9 +876,9 @@ from (an edge's `condition` matches the `outcome` it declares). What
 `PATCH /v1/sessions/:id/finish` checks the fenced block's object against is the
 `output` of the **pinned skill** (D9) — resolved by
 [`resolveOutputSchema`](../../packages/core/src/repositories/session.ts), down the
-path `job` → `graph_version` → node → `skill_ref` → registry. One skill serves
-more than one graph, and that is why the validation lives in it and not in the
-node.
+path `job` → `graph_version` → node → `skill_ref` → registry. The version and the
+skill are both read in the job's project (D25). One skill serves more than one
+graph, and that is why the validation lives in it and not in the node.
 
 The practical consequence for whoever writes a node's prompt: showing the
 `output_schema` to a session and saying it is what the output will be checked

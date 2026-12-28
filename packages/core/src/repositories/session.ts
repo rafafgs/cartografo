@@ -597,6 +597,10 @@ function checkPendingArtifacts(
  * "the latest": the graph is frozen during execution, and resolving forward
  * would judge a report against a schema nobody pinned (D4, D22).
  *
+ * Versions and skills are stored per project (D25), so both are read in the
+ * job's own project. A version or a pin that project does not hold is one more
+ * chain that ends in `null`: there is no fallback to the default project.
+ *
  * @param db Open handle.
  * @param row The session being closed, as it is in the table.
  * @returns The registered skill's `output` schema, or `null` when the chain
@@ -606,11 +610,11 @@ function resolveOutputSchema(db: Database, row: SessionRow): unknown {
   if (row.node_id === null || row.job_id === null) return null;
 
   const owner = db
-    .prepare('SELECT graph_version_id FROM job WHERE id = ?')
-    .get(row.job_id) as { graph_version_id: string | null } | undefined;
+    .prepare('SELECT project_id, graph_version_id FROM job WHERE id = ?')
+    .get(row.job_id) as { project_id: number; graph_version_id: string | null } | undefined;
   if (owner === undefined || owner.graph_version_id === null) return null;
 
-  const version = getVersion(db, owner.graph_version_id);
+  const version = getVersion(db, owner.graph_version_id, owner.project_id);
   if (version === undefined) return null;
 
   const node = version.snapshot.nodes?.find((candidate) => candidate.id === row.node_id);
@@ -626,7 +630,7 @@ function resolveOutputSchema(db: Database, row: SessionRow): unknown {
     return null;
   }
 
-  const skill = getSkill(db, pin.id, { version: pin.version });
+  const skill = getSkill(db, pin.id, { version: pin.version }, owner.project_id);
   return skill === null ? null : skill.output;
 }
 

@@ -18,15 +18,14 @@
  *
  * 1. **A scoped query called with the WRONG project.** This is a SQL-level
  *    sweep: `getVersion(db, id)` reads `WHERE project_id = ?` and is green here
- *    even when the caller let the parameter default to project 1. The two known
- *    instances are `repositories/session.ts`'s `resolveOutputSchema` (which
- *    resolves a version and a skill with no project at all, so project 1's
- *    schema can judge project 2's report when a content hash collides) and
- *    `repositories/intake.ts`'s `listDrafts`, whose `DraftFilter.project_id`
- *    `routes/intake.ts` does now thread off the wire (t417) but never defaults,
- *    so `GET /v1/intake` with no `?project_id=` still lists every project's
- *    drafts together. Both were named in t414's Context as real, currently
- *    unowned gaps, and neither is this ticket's to fix.
+ *    even when the caller let the parameter default to project 1. The known
+ *    instances that remain are `repositories/intake.ts`'s `listDrafts`, whose
+ *    `DraftFilter.project_id` `routes/intake.ts` does now thread off the wire
+ *    (t417) but never defaults, so `GET /v1/intake` with no `?project_id=`
+ *    still lists every project's drafts together; the class reads of
+ *    `routes/intake.ts`, which look a draft's class and version up in the
+ *    default project; and `enqueueHookDeliveries`, which reads a job's graph
+ *    version and hook secret with no project.
  * 2. **A route that never passes the scope its repository accepts.** Same
  *    reason, one level up. `test/partition-isolation.test.ts` is the gate for
  *    that half: it is behavioural, it goes through the API, and it is where a
@@ -204,7 +203,7 @@ const ALLOWLIST: readonly Exception[] = Object.freeze([
     where: 'repositories/session.ts::resolveOutputSchema',
     class: 'GLOBAL_ID_LOOKUP',
     reason:
-      "the session's own job by id; what this function then does with the version it finds is the unowned gap the header names.",
+      "the session's own job by id — this read is what TELLS the version and the skill their project (t2828).",
   },
 
   /* ---------------------------------------------------------------------- */

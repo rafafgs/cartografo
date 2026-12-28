@@ -156,6 +156,14 @@ release.
 
 ### Fixed
 
+- A session's report is checked against the skill pinned in its own job's
+  project. For a job outside the default project the report was accepted
+  unchecked, or judged by the default project's skill of the same `(id,
+  version)`. Such jobs now have their reports checked (`required` keys, closed
+  schemas, `pending_artifacts` against `x-artifact`, a subgraph node's
+  `output_schema`), so a job may be blocked for a report that passed before.
+  Stored reports are not re-judged.
+
 - `cartografo graph propose` now ends on the version id of the file it was
   given, the same id a fresh `import` of that file gets. Before, it diffed only
   `nodes` and `edges` and appended whatever it added: a change to `metadata`

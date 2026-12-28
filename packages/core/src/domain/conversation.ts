@@ -17,7 +17,7 @@
  * the page never saw the mechanism.
  *
  * A pure module, with no `Database` and no clock, in the spirit of
- * `domain/context.ts`: the merge is a structural question over four reads, and
+ * `domain/context.ts`: the merge is a structural question over five reads, and
  * keeping it here is what lets a test ask it without a server. Which rows feed
  * it is `routes/jobs.ts`'s decision, exactly as it is for `buildNodeInput`.
  *
@@ -44,6 +44,7 @@
  * here is a manifest field.
  */
 
+import { bucketOf, type ProjectedSnapshot, type ReplacedKeys } from './context.ts';
 import { isObject } from '../util/is-object.ts';
 
 /** One event of the job's timeline, in the part this projection reads. */
@@ -83,6 +84,8 @@ export interface ProjectedSessionState {
    * of every session to satisfy a name only this file wanted.
    */
   id: number;
+  /** The node it ran; absent or `null` reads as a session with no node. */
+  node_id?: string | null;
   status: string;
   output: Record<string, unknown> | null;
   /** When the session closed — the ordering key of the walk; `null` while it runs. */
@@ -176,6 +179,10 @@ export interface ConversationSources {
   sessions: readonly ProjectedSessionState[];
   /** Whether the job has arrived, as `repositories/job.ts` already derives it. */
   done: boolean;
+  /** The version's snapshot, for each node's bucket (t2827); absent reads as none. */
+  snapshot?: ProjectedSnapshot | null;
+  /** What each opted-in node replaces (t2827); absent when no node opted in. */
+  replacedKeys?: ReplacedKeys;
 }
 
 /** The event that records a question being raised. */
@@ -254,9 +261,9 @@ const GRAPH_KEY = 'graph';
  *
  * The same rule and the same reason as `domain/context.ts`'s `byClosingTime`:
  * `finished_at` first, because that is the order the traversal really happened
- * in, and the id breaks a tie. Restated rather than imported — the two modules
- * are deliberately independent pure projections, and sharing a comparator would
- * be the first thread of a dependency neither of them wants.
+ * in, and the id breaks a tie. Restated rather than imported: the two order
+ * different row shapes. What IS shared is the bucket rule (`bucketOf`), because
+ * the two have to agree on which report replaces which (t2827).
  *
  * @param a One session.
  * @param b Another.
@@ -288,7 +295,9 @@ function byClosingTime(a: ProjectedSessionState, b: ProjectedSessionState): numb
  *    frozen against the pre-t464 contract still writes (t492). Not the last
  *    session's own report: since the interview stopped reprinting its manifests
  *    every turn, "what the last turn printed" and "what the interview has
- *    settled" are two different answers, and the page owes the second one;
+ *    settled" are two different answers, and the page owes the second one. A
+ *    node whose report replaces its earlier one takes back a key it declares and
+ *    leaves out, when the standing value came from the same bucket (t2827);
  * 4. `done` — passed through from the job's own projection;
  * 5. `thinking` — nothing to answer, not finished, and a session is open;
  * 6. `partial` — that same session's own `partial_text`, under exactly the
@@ -311,7 +320,7 @@ function byClosingTime(a: ProjectedSessionState, b: ProjectedSessionState): numb
  * @returns The conversation, ready to serialize.
  */
 export function buildConversation(sources: ConversationSources): Conversation {
-  const { events, answered, pending, sessions, done } = sources;
+  const { events, answered, pending, sessions, done, snapshot = null, replacedKeys } = sources;
 
   const byId = new Map(answered.map((request) => [request.id, request]));
 
@@ -351,17 +360,28 @@ export function buildConversation(sources: ConversationSources): Conversation {
   // narrowed to two keys, and the two agreeing is what makes the page show what
   // the next dispatch will be told.
   const map: Record<string, unknown> = {};
+  // Which bucket each standing value was written under. `context.ts` keeps one
+  // object per bucket and this map keeps one for all, so a removal has to ask.
+  const writtenUnder = new Map<string, string | null>();
   for (const session of [...sessions].sort(byClosingTime)) {
     if (session.status !== SESSION_COMPLETED) continue;
     const output = session.output;
     if (!isObject(output)) continue;
+    const nodeId = session.node_id ?? null;
+    const bucket = bucketOf(snapshot, nodeId);
+    const replaced = nodeId === null ? undefined : replacedKeys?.get(nodeId);
     for (const key of MAP_KEYS) {
-      // `undefined` is "this turn said nothing about it" and keeps what stands;
-      // a `null` the session really reported is a value like any other, and
-      // overwriting with it is what the turn asked for.
+      // `undefined` is "this turn said nothing about it" and keeps what stands,
+      // unless the node's report replaces its earlier one; a `null` the session
+      // really reported is a value like any other, and overwriting with it is
+      // what the turn asked for.
       const value = reportedValue(output, key);
-      if (value === undefined) continue;
+      if (value === undefined) {
+        if (replaced?.includes(key) && writtenUnder.get(key) === bucket) delete map[key];
+        continue;
+      }
       map[key] = value;
+      writtenUnder.set(key, bucket);
     }
   }
   const draft: unknown = map[GRAPH_KEY] === undefined ? null : map;

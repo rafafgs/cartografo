@@ -13,6 +13,15 @@ release.
 
 ### Added
 
+- A node can declare that its report replaces its earlier one. With
+  `contract.replaces_earlier_report: true` beside `produces`, a key the node's
+  skill declares and a new report leaves out is removed from the bucket, instead
+  of keeping the value of an earlier session. `GET /v1/jobs/:id/context` and
+  `GET /v1/jobs/:id/conversation` both follow it. A declaration that could not
+  replace anything is a `422` at registration, and so is a later node that
+  requires a key the opted-in node may leave out. Additive: no migration, and a
+  graph that does not use the field behaves as before.
+
 - A block for uncommitted work names what was dirty and what the session
   committed. The `data` of `uncommitted_work` gains `uncommitted` (up to 20
   `{status, path}` entries, tracked files first), `uncommitted_total` and

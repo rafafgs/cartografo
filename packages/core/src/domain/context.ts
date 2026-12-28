@@ -61,7 +61,22 @@ import { isObject } from '../util/is-object.ts';
 export interface ProjectedNode {
   id: string;
   contract?: unknown;
+  /**
+   * The pin of the node's skill. Not read here: it is what the caller resolves
+   * into {@link ReplacedKeys} for a node whose report replaces its earlier one.
+   */
+  skill_ref?: unknown;
 }
+
+/**
+ * The keys each opted-in node declares, by node id (t2827).
+ *
+ * A node is here when its `contract.replaces_earlier_report` is `true`, with the
+ * names in the top-level `properties` of its pinned skill's `output`. Resolving
+ * that needs the registry, so the caller does it; a node that is absent merges as
+ * if it had not opted in.
+ */
+export type ReplacedKeys = ReadonlyMap<string, readonly string[]>;
 
 /** The frozen document, in the part this projection reads. */
 export interface ProjectedSnapshot {
@@ -172,10 +187,15 @@ export interface ContextSources {
   answered: AnsweredRequest[];
   /** The job's own walk through the graph, off the log (t270). */
   traversal: ProjectedTraversal;
+  /** What each opted-in node replaces (t2827); absent when no node opted in. */
+  replacedKeys?: ReplacedKeys;
 }
 
 /** The bucket a node's output goes into, or `null` for the top level. */
-function bucketOf(snapshot: ProjectedSnapshot | null, nodeId: string | null): string | null {
+export function bucketOf(
+  snapshot: ProjectedSnapshot | null,
+  nodeId: string | null,
+): string | null {
   if (nodeId === null) return null;
   const node = snapshot?.nodes?.find((candidate) => candidate.id === nodeId);
   const contract = node?.contract;
@@ -213,7 +233,10 @@ function byClosingTime(a: ProjectedOutput, b: ProjectedOutput): number {
  *    bucket its node's `contract.produces` names, or at the top level when it
  *    names none. Shallow: a bucket is a flat accumulation of what the nodes
  *    reported, and a deep merge would silently braid two nodes' nested objects
- *    into a third that neither of them declared;
+ *    into a third that neither of them declared. A report of a node in
+ *    `replacedKeys` first deletes from the bucket every key the node declares
+ *    and the report does not carry (t2827) — whoever wrote it, and never on a
+ *    `null` output, which is a session that reported nothing;
  * 4. the answered escalations at `input.perguntas_respondidas`, always a list —
  *    an empty one is a legal answer ("no decision recorded yet") and every
  *    manifest that reads the key says so;
@@ -238,7 +261,7 @@ function byClosingTime(a: ProjectedOutput, b: ProjectedOutput): number {
  * @returns The `input` object, ready for `{{input.<path>}}` resolution.
  */
 export function buildNodeInput(sources: ContextSources): Record<string, unknown> {
-  const { job, snapshot, outputs, answered, traversal } = sources;
+  const { job, snapshot, outputs, answered, traversal, replacedKeys } = sources;
 
   const input: Record<string, unknown> = { ...(job.fields ?? {}) };
 
@@ -275,7 +298,12 @@ export function buildNodeInput(sources: ContextSources): Record<string, unknown>
     }
 
     const existing = input[bucket];
-    input[bucket] = { ...(isObject(existing) ? existing : {}), ...reported.output };
+    const kept = isObject(existing) ? { ...existing } : {};
+    const declared = reported.node_id === null ? undefined : replacedKeys?.get(reported.node_id);
+    for (const key of declared ?? []) {
+      if (!Object.hasOwn(reported.output, key)) delete kept[key];
+    }
+    input[bucket] = { ...kept, ...reported.output };
   }
 
   input.perguntas_respondidas = answered.map((request) => ({

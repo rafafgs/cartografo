@@ -511,6 +511,59 @@ function checkNodeCapability(node: PlainObject, index: number, note: Note): void
   }
 }
 
+/** The top-level names of `input` the control plane fills itself (`domain/context.ts`). */
+const RESERVED_BUCKETS = ['job', 'project', 'perguntas_respondidas', 'traversal'];
+
+/**
+ * Checks a node's claim that its report replaces its earlier one (t2827).
+ *
+ * `true` is refused where there is nothing of the node's own to replace: with no
+ * bucket (the top level of `input` is shared), on a name the control plane
+ * publishes, and on a subgraph node, whose report has the same keys on every run.
+ * Every rule that applies is reported. Whether the pinned skill declares a key at
+ * all needs the registry and is `validateContracts`'s.
+ *
+ * Kept byte-for-byte in `validarEstrutura`, like every other rule here.
+ */
+function checkReplacesEarlierReport(node: PlainObject, index: number, note: Note): void {
+  const contract = node.contract;
+  if (!isObject(contract) || contract.replaces_earlier_report === undefined) return;
+  const target = node.id ?? index;
+  const label = nodeLabel(node, index);
+
+  if (typeof contract.replaces_earlier_report !== 'boolean') {
+    note(
+      'invalid_field',
+      `"contract.replaces_earlier_report" of node "${label}" has to be a boolean`,
+      target,
+    );
+    return;
+  }
+  if (!contract.replaces_earlier_report) return;
+
+  const bucket = contract.produces;
+  if (!isFilledText(bucket)) {
+    note(
+      'replaces_without_bucket',
+      `node "${label}" declares "contract.replaces_earlier_report" and no "contract.produces": the top level of "input" holds other nodes' data and the control plane's own keys, so it cannot be replaced`,
+      target,
+    );
+  } else if (RESERVED_BUCKETS.includes(bucket)) {
+    note(
+      'replaces_reserved_bucket',
+      `node "${label}" declares "contract.replaces_earlier_report" on the bucket "${bucket}", which the control plane itself publishes`,
+      target,
+    );
+  }
+  if (node.node_type === SUBGRAPH_NODE_TYPE) {
+    note(
+      'replaces_on_subgraph_node',
+      `subgraph node "${label}" may not declare "contract.replaces_earlier_report": its report is assembled from "output_map", with the same keys on every run`,
+      target,
+    );
+  }
+}
+
 /**
  * Checks a node's external surface and its retry flag (t369).
  *
@@ -874,6 +927,8 @@ export function validateStructure(doc: unknown): StructureReport {
     checkSubgraphCall(node, index, doc.problem_class, note);
     // And the capability it asks for (t1282).
     checkNodeCapability(node, index, note);
+    // And whether its report replaces its earlier one (t2827).
+    checkReplacesEarlierReport(node, index, note);
     if (!isFilledText(node.id)) {
       // Present but not a filled text: the loop above only catches the ABSENT
       // id, and without this the node would leave the scene in silence —
@@ -1392,6 +1447,27 @@ export interface SubgraphOutputNotAListProblem {
   message: string;
 }
 
+/**
+ * An opted-in node whose pinned skill's `output` declares no top-level property
+ * (t2827): `contract.replaces_earlier_report` would never remove anything.
+ */
+export interface ReplacesWithoutDeclaredOutputProblem {
+  code: 'replaces_without_declared_output';
+  node_id: string;
+  message: string;
+}
+
+/**
+ * An opted-in node whose pinned skill's `output` names a key outside its
+ * top-level `properties` (t2827). Only those are replaced, so the key would keep
+ * its earlier value with nobody told.
+ */
+export interface ReplacesOutputNotFlatProblem {
+  code: 'replaces_output_not_flat';
+  node_id: string;
+  message: string;
+}
+
 export type ContractProblem =
   | UnproducedInputProblem
   | UnresolvedSkillProblem
@@ -1399,7 +1475,9 @@ export type ContractProblem =
   | SubgraphFanOutNotAListProblem
   | SubgraphOutputUnmappedProblem
   | SubgraphOutputUnknownPropertyProblem
-  | SubgraphOutputNotAListProblem;
+  | SubgraphOutputNotAListProblem
+  | ReplacesWithoutDeclaredOutputProblem
+  | ReplacesOutputNotFlatProblem;
 
 /** The contract report — the `contracts` key of the 422 (t278). */
 export interface ContractReport {
@@ -1453,6 +1531,12 @@ interface NodeContract {
   produced: Set<string>;
   /** The same paths ignoring the bucket — who "would produce" the key at all. */
   placed: Set<string>;
+  /**
+   * Paths this node may take away: `<bucket>.<key>` for every key it declares and
+   * does not require, when its report replaces its earlier one (t2827). Empty for
+   * every other node.
+   */
+  removable: Set<string>;
   /** Paths this node's own input demands, in the order the schema declares them. */
   required: string[];
   /**
@@ -1629,6 +1713,88 @@ function bucketOf(node: PlainObject): string | null {
   return isFilledText(declared) ? declared : null;
 }
 
+/** Whether a node's report replaces its earlier one, in a bucket of its own (t2827). */
+function replacesEarlierReport(node: PlainObject): boolean {
+  const contract = node.contract;
+  return (
+    isObject(contract) && contract.replaces_earlier_report === true && bucketOf(node) !== null
+  );
+}
+
+/** What an opted-in node may leave out of its bucket, as input paths (t2827). */
+function removablePaths(output: unknown, bucket: string | null): Set<string> {
+  const required = requiredOf(output);
+  return new Set(
+    Object.keys(propertiesOf(output))
+      .filter((key) => !required.includes(key))
+      .map((key) => `${bucket}.${key}`),
+  );
+}
+
+/** The keywords holding a list of branches, each one a schema over the same object. */
+const BRANCH_LIST_KEYWORDS = ['allOf', 'anyOf', 'oneOf'];
+/** The keywords holding one branch. */
+const BRANCH_KEYWORDS = ['then', 'else'];
+
+/** The branches of one schema: subschemas that describe the SAME object. */
+function branchesOf(schema: PlainObject): PlainObject[] {
+  const branches: unknown[] = BRANCH_KEYWORDS.map((keyword) => schema[keyword]);
+  for (const keyword of BRANCH_LIST_KEYWORDS) {
+    const list = schema[keyword];
+    if (Array.isArray(list)) branches.push(...list);
+  }
+  if (isObject(schema.dependentSchemas)) branches.push(...Object.values(schema.dependentSchemas));
+  return branches.filter(isObject);
+}
+
+/**
+ * What an `output` names outside its top-level `properties` (t2827).
+ *
+ * Every `$ref` of the object itself or of one of its branches, and every key a
+ * branch names that the top level does not. A `$ref` INSIDE a property is not
+ * one: the property has its name at the top level already.
+ */
+function hiddenOutputNames(output: unknown): Array<{ kind: 'key' | '$ref'; name: string }> {
+  const declared = propertiesOf(output);
+  const refs = new Set<string>();
+  const keys = new Set<string>();
+  const visit = (schema: PlainObject): void => {
+    if (typeof schema.$ref === 'string') refs.add(schema.$ref);
+    for (const key of Object.keys(propertiesOf(schema))) {
+      if (!Object.hasOwn(declared, key)) keys.add(key);
+    }
+    branchesOf(schema).forEach(visit);
+  };
+  if (isObject(output)) visit(output);
+
+  return [
+    ...[...refs].map((name) => ({ kind: '$ref' as const, name })),
+    ...[...keys].map((name) => ({ kind: 'key' as const, name })),
+  ];
+}
+
+/** What makes the pinned skill of an opted-in node one that cannot be replaced (t2827). */
+function replacementProblems(nodeId: string, output: unknown): ContractProblem[] {
+  const problems: ContractProblem[] = [];
+  if (Object.keys(propertiesOf(output)).length === 0) {
+    problems.push({
+      code: 'replaces_without_declared_output',
+      node_id: nodeId,
+      message: `node "${nodeId}" declares "contract.replaces_earlier_report", and its pinned skill's "output" declares no property: there is nothing it could replace`,
+    });
+  }
+  for (const { kind, name } of hiddenOutputNames(output)) {
+    problems.push({
+      code: 'replaces_output_not_flat',
+      node_id: nodeId,
+      message: `node "${nodeId}" declares "contract.replaces_earlier_report", and its pinned skill's "output" ${
+        kind === '$ref' ? `uses the $ref "${name}"` : `names the key "${name}" only inside a branch`
+      }, which would not be replaced: declare every key in the top-level "properties"`,
+    });
+  }
+  return problems;
+}
+
 /**
  * What a subgraph node's call gets wrong against the node's OWN contract (t637).
  *
@@ -1725,11 +1891,14 @@ function subgraphProblems(contract: NodeContract, call: SubgraphCallShape): Cont
  *
  * ```
  * avail(initial) = BASE
- * avail(N)       = BASE ∪ ⋂ over every predecessor P of (avail(P) ∪ produced(P))
+ * avail(N)       = BASE ∪ ⋂ over every predecessor P of
+ *                         ((avail(P) − removable(P)) ∪ produced(P))
  * ```
  *
  * — intersection over predecessors, not union — iterated to a fixed point. The
- * set only shrinks, so it converges in at most `nodes.length` rounds.
+ * set only shrinks, so it converges in at most `nodes.length` rounds. `removable`
+ * is empty except for a node whose report replaces its earlier one (t2827): it
+ * holds the keys that node declares and may leave out.
  *
  * ## The declared limit: one level of nesting, on both sides
  *
@@ -1783,6 +1952,7 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
         skill: { input, output },
         produced: producedPaths(output, bucket),
         placed: producedPaths(output, null),
+        removable: new Set(),
         required,
         externalInputs: [],
         externalOutputs: [],
@@ -1814,6 +1984,7 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
         skill: null,
         produced: new Set(),
         placed: new Set(),
+        removable: new Set(),
         required: [],
         externalInputs,
         externalOutputs,
@@ -1822,12 +1993,16 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
       continue;
     }
 
+    const replaces = replacesEarlierReport(node);
+    if (replaces) problems.push(...replacementProblems(node.id, skill.output));
+
     contracts.push({
       id: node.id,
       bucket,
       skill,
       produced: producedPaths(skill.output, bucket),
       placed: producedPaths(skill.output, null),
+      removable: replaces ? removablePaths(skill.output, bucket) : new Set(),
       required: requiredPaths(skill.input),
       externalInputs,
       externalOutputs,
@@ -1880,7 +2055,14 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
     available.set(contract.id, contract.id === initial ? new Set(base) : new Set(universe));
   }
 
-  const producedOf = new Map(contracts.map((contract) => [contract.id, contract.produced]));
+  const byId = new Map(contracts.map((contract) => [contract.id, contract]));
+  /** Whether a node hands a path on: it writes it, or received it and keeps it. */
+  const handsOn = (id: string, path: string): boolean => {
+    const contract = byId.get(id);
+    if (contract === undefined) return false;
+    if (contract.produced.has(path)) return true;
+    return available.get(id)?.has(path) === true && !contract.removable.has(path);
+  };
 
   // Round-robin until nothing moves. It terminates on its own arithmetic: a
   // node's set is only ever REPLACED by a subset of itself (it starts at the
@@ -1901,17 +2083,10 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
       // more, which is the only honest answer.
       const meet = new Set(base);
       if (incoming.length > 0) {
-        const [first, ...rest] = incoming;
+        const [first] = incoming;
         const seed = available.get(first) ?? new Set<string>();
-        for (const path of [...seed, ...(producedOf.get(first) ?? [])]) {
-          if (
-            rest.every((id) => {
-              const reaching = available.get(id) ?? new Set<string>();
-              return reaching.has(path) || producedOf.get(id)?.has(path) === true;
-            })
-          ) {
-            meet.add(path);
-          }
+        for (const path of [...seed, ...(byId.get(first)?.produced ?? [])]) {
+          if (incoming.every((id) => handsOn(id, path))) meet.add(path);
         }
       }
 
@@ -1922,6 +2097,26 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
       }
     }
   }
+
+  /**
+   * The opted-in nodes whose removal of `path` reaches `nodeId` (t2827): walked
+   * backwards from the reader, each way stopping at the first node that settles
+   * the path, by always writing it or by being free to remove it.
+   */
+  const removersReaching = (nodeId: string, path: string): string[] => {
+    const removers: string[] = [];
+    const visited = new Set<string>();
+    const queue = [...(predecessors.get(nodeId) ?? [])];
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const contract = byId.get(id);
+      if (contract?.produced.has(path)) continue;
+      if (contract?.removable.has(path)) removers.push(id);
+      else queue.push(...(predecessors.get(id) ?? []));
+    }
+    return removers;
+  };
 
   for (const contract of contracts) {
     if (contract.skill === null) continue;
@@ -1947,14 +2142,18 @@ export function validateContracts(doc: unknown, resolveSkill: SkillLookup): Cont
           : `"${producer.id}" places it under the bucket "${producer.bucket}"`,
       );
 
+      const removed = removersReaching(contract.id, key)
+        .map((id) => `; "${id}" replaces its earlier report and may leave it out`)
+        .join('');
+
       problems.push({
         code: 'unproduced_input',
         node_id: contract.id,
         key,
         message:
-          producers.length === 0
+          (producers.length === 0
             ? `node "${contract.id}" requires the input path "${key}", which nothing supplies: it is not in the control plane's projection, not provided by the executor, not a key of the document's "project" or "custom_fields", and no node's skill output places it`
-            : `node "${contract.id}" requires the input path "${key}", which is not guaranteed on every path into it — ${where.join('; ')}`,
+            : `node "${contract.id}" requires the input path "${key}", which is not guaranteed on every path into it — ${where.join('; ')}`) + removed,
         produced_elsewhere_by: producers.map((producer) => producer.id),
       });
     }

@@ -186,6 +186,9 @@
           "if": { "properties": { "node_type": { "const": "subgraph" } }, "required": ["node_type"] },
           "then": {
             "required": ["subgraph"],
+            "properties": {
+              "contract": { "properties": { "replaces_earlier_report": { "const": false } } }
+            },
             "not": {
               "anyOf": [
                 { "required": ["skill_ref"] },
@@ -432,6 +435,19 @@
       "description": "The load-bearing piece (README principle 3, D9): input and output as JSON Schema, verification as a list of typed checks. Without a contract the synthesizer composes by hallucination; with a contract, composing a graph turns into matching contracts.",
       "required": ["input_schema", "output_schema", "checks"],
       "additionalProperties": false,
+      "if": {
+        "properties": { "replaces_earlier_report": { "const": true } },
+        "required": ["replaces_earlier_report"]
+      },
+      "then": {
+        "required": ["produces"],
+        "properties": {
+          "produces": {
+            "pattern": "\\S",
+            "not": { "enum": ["job", "project", "perguntas_respondidas", "traversal"] }
+          }
+        }
+      },
       "properties": {
         "input_schema": {
           "type": "object",
@@ -446,6 +462,10 @@
           "minLength": 1,
           "description": "The name of the BUCKET this node's structured output accumulates in, inside the next node's input projection (t253). Absent means a merge at the top of `input`, which is what both factory graphs already did because the field did not exist — and that is why it is optional and breaks no graph. A bucket and not a box per session: two nodes that declare the SAME name write into the same object, and that is how `integrate`'s `merge_commit` lands beside `develop`'s `branch` and survives the `test` gate, which produces no artifact of its own. On a key collision the one that wrote later wins, in the order of the traversal.",
           "examples": ["artefato", "ticket"]
+        },
+        "replaces_earlier_report": {
+          "type": "boolean",
+          "description": "Whether this node's report REPLACES what its bucket holds under the keys its pinned skill declares, instead of adding to it (t2827). When true, every name in the top-level `properties` of the skill's `output` that a completed report leaves out is removed from the bucket before the report is merged, whichever node wrote it; keys the skill does not declare stay. Absent or false means the plain merge `produces` describes, where a key left out keeps its earlier value. True needs a `produces` that names a bucket of the graph's own: the top level of `input` and the names the control plane publishes there cannot be replaced. Not available on a subgraph node."
         },
         "checks": {
           "type": "array",

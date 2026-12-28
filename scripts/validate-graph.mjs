@@ -257,6 +257,64 @@ function checkNodeCapability(node, index, annotate) {
   }
 }
 
+/** The top-level names of `input` the control plane fills itself (`domain/context.ts`). */
+const RESERVED_BUCKETS = ['job', 'project', 'perguntas_respondidas', 'traversal'];
+
+/**
+ * Checks a node's claim that its report replaces its earlier one (t2827).
+ *
+ * `true` is refused where there is nothing of the node's own to replace: with no
+ * bucket (the top level of `input` is shared), on a name the control plane
+ * publishes, and on a subgraph node, whose report has the same keys on every run.
+ * Every rule that applies is reported. Whether the pinned skill declares a key at
+ * all needs the registry and is `validateContracts`'s.
+ *
+ * Kept byte-for-byte with `packages/core/src/domain/graph.ts`, like every other
+ * rule here.
+ *
+ * @param {object} node The node being checked.
+ * @param {number} index Its position, for the message when it carries no id.
+ * @param {(code: string, message: string, target?: unknown) => void} annotate
+ */
+function checkReplacesEarlierReport(node, index, annotate) {
+  const contract = node.contract;
+  if (!isObject(contract) || contract.replaces_earlier_report === undefined) return;
+  const target = node.id ?? index;
+  const label = nodeLabel(node, index);
+
+  if (typeof contract.replaces_earlier_report !== 'boolean') {
+    annotate(
+      'invalid_field',
+      `"contract.replaces_earlier_report" of node "${label}" has to be a boolean`,
+      target,
+    );
+    return;
+  }
+  if (!contract.replaces_earlier_report) return;
+
+  const bucket = contract.produces;
+  if (!isFilledText(bucket)) {
+    annotate(
+      'replaces_without_bucket',
+      `node "${label}" declares "contract.replaces_earlier_report" and no "contract.produces": the top level of "input" holds other nodes' data and the control plane's own keys, so it cannot be replaced`,
+      target,
+    );
+  } else if (RESERVED_BUCKETS.includes(bucket)) {
+    annotate(
+      'replaces_reserved_bucket',
+      `node "${label}" declares "contract.replaces_earlier_report" on the bucket "${bucket}", which the control plane itself publishes`,
+      target,
+    );
+  }
+  if (node.node_type === SUBGRAPH_NODE_TYPE) {
+    annotate(
+      'replaces_on_subgraph_node',
+      `subgraph node "${label}" may not declare "contract.replaces_earlier_report": its report is assembled from "output_map", with the same keys on every run`,
+      target,
+    );
+  }
+}
+
 /**
  * Checks a node's external surface and its retry flag (t369).
  *
@@ -609,6 +667,8 @@ export function validarEstrutura(doc) {
     checkSubgraphCall(node, index, doc.problem_class, annotate);
     // And the capability it asks for (t1282).
     checkNodeCapability(node, index, annotate);
+    // And whether its report replaces its earlier one (t2827).
+    checkReplacesEarlierReport(node, index, annotate);
     if (!isFilledText(node.id)) {
       // Present but not a filled text: the loop above only catches the ABSENT
       // id, and without this the node would leave the scene in silence —

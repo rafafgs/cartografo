@@ -47,7 +47,11 @@ import type { FastifyInstance } from 'fastify';
 
 import type { Database } from '../db/connection.ts';
 import { buildConversation, type Conversation } from '../domain/conversation.ts';
-import { buildNodeInput } from '../domain/context.ts';
+import {
+  buildNodeInput,
+  type ProjectedSnapshot,
+  type ReplacedKeys,
+} from '../domain/context.ts';
 import { listArtifactsForJob } from '../repositories/artifacts.ts';
 import { integerFromQuery } from '../repositories/common.ts';
 import {
@@ -83,6 +87,7 @@ import {
   type Job,
 } from '../repositories/job.ts';
 import { effectiveOutput, listSessions } from '../repositories/session.ts';
+import { getSkill } from '../repositories/skill.ts';
 import { isObject } from '../util/is-object.ts';
 import {
   withValidation,
@@ -117,6 +122,44 @@ const CREATE_JOB_SCHEMA = {
   },
 } as const;
 
+/** The snapshot of a job's version; `null` when it has none or it does not resolve. */
+function snapshotOf(
+  db: Database,
+  versionId: string | null,
+  projectId: number,
+): ProjectedSnapshot | null {
+  return versionId === null ? null : (getVersion(db, versionId, projectId)?.snapshot ?? null);
+}
+
+/**
+ * What each opted-in node of a version replaces, for both projections (t2827).
+ *
+ * Only a node with `contract.replaces_earlier_report` costs a lookup. The pin is
+ * resolved by `(id, version)` in the project of the job: the registry is per
+ * project, and the default one would answer nothing for a job of another. A pin
+ * that resolves nothing leaves its node out, so its reports merge plainly.
+ *
+ * @param db Open database.
+ * @param snapshot The job's version; `null` for a job with no graph behind it.
+ * @param projectId Project the request resolved to.
+ * @returns The declared keys, by node id.
+ */
+function replacedKeysOf(
+  db: Database,
+  snapshot: ProjectedSnapshot | null,
+  projectId: number,
+): ReplacedKeys {
+  const keys = new Map<string, string[]>();
+  for (const node of snapshot?.nodes ?? []) {
+    if (!isObject(node.contract) || node.contract.replaces_earlier_report !== true) continue;
+    const pin = node.skill_ref;
+    if (!isObject(pin) || typeof pin.id !== 'string' || typeof pin.version !== 'string') continue;
+    const properties = getSkill(db, pin.id, { version: pin.version }, projectId)?.output.properties;
+    if (isObject(properties)) keys.set(node.id, Object.keys(properties));
+  }
+  return keys;
+}
+
 /**
  * The five reads behind `GET /jobs/:id/context` (t253, FR6; t270).
  *
@@ -125,9 +168,10 @@ const CREATE_JOB_SCHEMA = {
  *
  * - the job itself, for `input.job` and for the class's own field values;
  * - the version's snapshot, for the class's `project` object and for each
- *   node's `contract.produces`. A version that no longer resolves is read as no
- *   graph at all — the same posture `hasArrived` and `requireFieldsOfNode`
- *   already take in `repositories/job.ts`;
+ *   node's `contract.produces` — plus, for a node whose report replaces its
+ *   earlier one, the keys its pinned skill declares (t2827). A version that no
+ *   longer resolves is read as no graph at all — the same posture `hasArrived`
+ *   and `requireFieldsOfNode` already take in `repositories/job.ts`;
  * - the job's COMPLETED sessions of this round. Only `completed`, because an
  *   incomplete session's report is not a fact about the graph, and only this
  *   round, because a previous execution's traversal is a different journey;
@@ -166,10 +210,7 @@ function nodeInputOf(
   const seed = jobContextSeed(db, id, projectId);
   if (seed === null) return null;
 
-  const version =
-    seed.graph_version_id === null
-      ? undefined
-      : getVersion(db, seed.graph_version_id, projectId);
+  const snapshot = snapshotOf(db, seed.graph_version_id, projectId);
 
   const sessions = listSessions(db, {
     job_id: id,
@@ -178,7 +219,8 @@ function nodeInputOf(
 
   return buildNodeInput({
     job: seed.job,
-    snapshot: version?.snapshot ?? null,
+    snapshot,
+    replacedKeys: replacedKeysOf(db, snapshot, projectId),
     outputs: sessions
       .filter((session) => session.status === 'completed')
       .map((session) => ({
@@ -329,7 +371,7 @@ function readCompletion(
 }
 
 /**
- * The four reads behind `GET /jobs/:id/conversation` (t360, FR5).
+ * The five reads behind `GET /jobs/:id/conversation` (t360, FR5; t2827).
  *
  * Same division of labour as {@link nodeInputOf}: the MERGE is
  * `domain/conversation.ts`, pure and testable without a server, and what lives
@@ -342,12 +384,14 @@ function readCompletion(
  *   carries no `job_id`, so the answers cannot come from here;
  * - both slices of the input-request queue, for the answers and for the one
  *   question still open;
- * - the job's sessions, for the draft and for whether one is running.
+ * - the job's sessions, for the draft and for whether one is running;
+ * - the version's snapshot, for which node replaces its earlier report and in
+ *   which bucket (t2827) — the same answer {@link nodeInputOf} is given.
  *
  * ## Which of them take the scope
  *
- * Two: the job and the timeline. `listInputRequests` and `listSessions` do not,
- * for the reason `nodeInputOf` already writes down — both are called with a
+ * Three: the job, the timeline and the version. `listInputRequests` and
+ * `listSessions` do not, for the reason `nodeInputOf` already writes down — both are called with a
  * `job_id` the job read has already confirmed belongs to the resolved project,
  * and a scope parameter there would be a second copy of a judgement already
  * made.
@@ -362,12 +406,16 @@ function conversationOf(db: Database, id: number, projectId: number): Conversati
   const job = getJob(db, id, projectId);
   if (job === null) return null;
 
+  const snapshot = snapshotOf(db, job.graph_version_id, projectId);
+
   return buildConversation({
     events: jobTimeline(db, id, projectId) ?? [],
     answered: listInputRequests(db, { status: 'answered', job_id: id }),
     pending: listInputRequests(db, { status: 'pending', job_id: id }),
     sessions: listSessions(db, { job_id: id }),
     done: job.completed,
+    snapshot,
+    replacedKeys: replacedKeysOf(db, snapshot, projectId),
   });
 }
 
@@ -470,7 +518,7 @@ export function registerJobs(app: FastifyInstance, db: Database): void {
   /**
    * The `input` the job's current node resolves its placeholders against (t253).
    *
-   * A GET and not a field of `GET /jobs/:id`: it is assembled out of four reads
+   * A GET and not a field of `GET /jobs/:id`: it is assembled out of five reads
    * and it is asked for exactly once per dispatch, by the runner — the same
    * reasoning `GET /sessions/:id/transcript` writes for the one other derived
    * payload of this API. The envelope key is `input` because that is the name
@@ -496,7 +544,7 @@ export function registerJobs(app: FastifyInstance, db: Database): void {
    * The same job's escalations, read as the conversation they are (t360, FR5).
    *
    * A GET beside `/context` and for the same reason: it is assembled out of
-   * four reads and it answers one page's whole question. What it is NOT is a
+   * five reads and it answers one page's whole question. What it is NOT is a
    * second door onto the input-request queue — `GET /v1/input-requests` still
    * owns that, spelling and all. This one is the interview's own shape: the
    * closed turns in log order, the one question still open, the draft the last

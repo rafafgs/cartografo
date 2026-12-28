@@ -317,7 +317,7 @@ with itself.
 ```
 
 Assembled by [`domain/conversation.ts`](../../packages/core/src/domain/conversation.ts)
-out of four reads the route already has cheap access to. It is **not** a second
+out of five reads the route already has cheap access to. It is **not** a second
 door onto the input-request queue: `GET /v1/input-requests` still owns that, and
 this route answers one page's whole question instead.
 
@@ -334,6 +334,12 @@ carries no `job_id`, so a job's timeline structurally cannot show it; `created`
 is right there in id order. The same idiom `prompt.ts` uses to build the
 redispatch block — and the two agreeing is what makes the page show what the next
 session will be told.
+
+**A report that replaces takes its key back here too.** When a node declares
+[`contract.replaces_earlier_report`](graph.md#replaces_earlier_report-a-report-that-replaces-the-earlier-one)
+and its skill declares `graph` or `skills`, a completed report that leaves that
+key out removes it from `draft`, provided the standing value was written under
+the same `produces` (t2827).
 
 **`default` and not `default_answer`.** The one rename on this wire, and it is
 local to this projection: a chat page renders the vocabulary the fenced block

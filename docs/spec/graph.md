@@ -865,6 +865,7 @@ with a contract, composing a graph becomes **matching contracts**.
 | `output_schema` | yes | The JSON Schema of what the node hands back to the board. Documentation of the expected shape and the source of the edges' routing vocabulary — it is **not** the schema the session's report is checked against. It is here that the `resultado` of a node with two or more exits is declared; it never enters the skill's `output`. See below. |
 | `checks` | yes | A list with **at least one** check. How what the node produced is verified. |
 | `produces` | no | The name of the **bucket** this node's structured output accumulates in, in the input projection of the following nodes. Absent = merged at the top of `input`. See below. |
+| `replaces_earlier_report` | no | `true` = this node's report **replaces** what its bucket holds under the keys its skill declares, instead of adding to it. Absent or `false` = the merge `produces` describes. Needs a `produces`. See below. |
 
 #### `output_schema` documents; the skill is what validates
 
@@ -946,6 +947,54 @@ The whole assembly is `GET /v1/jobs/:id/context`, in the control plane
 (`packages/core/src/domain/context.ts`): whoever writes to the database is
 whoever assembles the projection (D1), and the runner is a client of it as of any
 other route.
+
+#### `replaces_earlier_report`: a report that replaces the earlier one
+
+The merge above is per key, so a key a new report leaves out keeps the value of
+an earlier session. After a rework that can be wrong: a repair that first
+answered `fix` with a list of `files` and then answers `no_change` without one
+still shows the old list to the next node. A node opts out of that in its
+contract (t2827):
+
+```json
+{ "id": "repair", "contract": { "produces": "draft", "replaces_earlier_report": true, "…": "…" } }
+```
+
+For each completed report of such a node, in traversal order, every **declared**
+key the report does not carry is removed from the bucket, and then the report is
+merged as usual. Declared keys are the names in the top-level `properties` of the
+pinned skill's `output`, resolved in the job's project.
+
+- **What stays.** A key the skill does not declare, including one admitted only
+  by `additionalProperties` or `patternProperties`.
+- **What counts as carried.** Any value at all: `null`, `[]`, `""`, `false` and
+  `0` are merged as today. A report of `{}` removes every declared key. A session
+  that stored no report (it reported nothing, it was refused, or it did not
+  complete) removes nothing.
+- **A key two writers of one bucket declare.** The opted-in node decides: if its
+  report lacks the key, the key goes, whoever wrote it, on its first report too.
+  A later report from any node writes it again, and a node without the opt-in
+  never removes anything.
+- **A pending artifact.** Its key is absent until the artifact settles, and then
+  holds the new id. The earlier round's id is never shown as the current one.
+
+Nothing stored changes: the projection is computed on each read. The field is
+part of the document, so turning it on is a new version, and jobs on an earlier
+one keep the plain merge.
+
+`validateStructure` (and `validarEstrutura`) refuses a declaration that could not
+mean anything:
+
+| Code | When |
+|---|---|
+| `invalid_field` | The field is present and is not a boolean. |
+| `replaces_without_bucket` | `true` with no `produces`: the top level of `input` holds other nodes' data and the control plane's own keys. |
+| `replaces_reserved_bucket` | `true` and `produces` is `job`, `project`, `perguntas_respondidas` or `traversal`, which the control plane publishes. |
+| `replaces_on_subgraph_node` | `true` on a `subgraph` node, whose report has the keys of its `output_map` on every run. |
+
+What needs the pinned skill is [§6.1](#61-contract-matching-every-required-input-has-a-producer)'s:
+an `output` that declares nothing, or that names a key outside its top-level
+`properties`, and the keys a later node can no longer count on.
 
 Every verification is of one of two types:
 
@@ -1221,8 +1270,15 @@ availability is a meet over predecessors:
 
 ```
 avail(initial_node) = BASE
-avail(N)          = BASE ∪ ⋂ over every predecessor P of (avail(P) ∪ produced(P))
+avail(N)          = BASE ∪ ⋂ over every predecessor P of ((avail(P) − removable(P)) ∪ produced(P))
 ```
+
+`removable(P)` is empty unless `P` declares
+[`replaces_earlier_report`](#replaces_earlier_report-a-report-that-replaces-the-earlier-one).
+Then it is `<bucket>.<key>` for every key its skill's `output` declares and does
+not list in `required`: an ancestor may have produced it, and `P` may take it
+away. The bucket itself stays available. A node that requires such a path gets
+`unproduced_input`, and the message names the node that may leave it out.
 
 Intersection, not union, iterated to a fixed point (the set only shrinks, so it
 converges in at most `nodes.length` rounds). A key produced only after a rework
@@ -1238,7 +1294,7 @@ incident that motivated this rule is one level deep. A gap deeper than that
 survives the check.
 
 **The vocabulary of the report** (`ContractReport`, the `contracts` key of the
-`422` and of the `201`). The four `subgraph_*` problems make a version `failed`
+`422` and of the `201`). The four `subgraph_*` and the two `replaces_*` problems make a version `failed`
 like `unproduced_input` does:
 
 | Name | What it says |
@@ -1250,6 +1306,8 @@ like `unproduced_input` does:
 | `subgraph_output_unmapped` | A property its `contract.output_schema` requires is not a key of `output_map`. Carries `node_id` and `key`. |
 | `subgraph_output_unknown_property` | A key of `output_map` is not a property of its `contract.output_schema`. Carries `node_id` and `key`. |
 | `subgraph_output_not_a_list` | With a `fan_out`, a mapped property is not declared `type: "array"` (the node's output collects one entry per child). Carries `node_id` and `key`. |
+| `replaces_without_declared_output` | The node declares `replaces_earlier_report` and its pinned skill's `output` has no top-level property, so there is nothing it could replace. Carries `node_id`. Checked only when the pin resolves. |
+| `replaces_output_not_flat` | The node declares `replaces_earlier_report` and its pinned skill's `output` uses a `$ref`, at the top level or in a branch, or names in a branch (`allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas`) a key its top-level `properties` does not. That key would not be replaced. Carries `node_id`; the message names the key or the `$ref`. Checked only when the pin resolves. |
 | `produced_elsewhere_by` | Node ids whose skill output would place this exact path *somewhere* — under a bucket the reader does not open, or on a path that does not always reach it. Empty means the key exists nowhere in the document. |
 
 **Where it runs, and where it does not.** `cartografo import` runs it offline

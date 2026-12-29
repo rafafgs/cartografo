@@ -47,6 +47,7 @@ import {
   INTAKE_ACTOR,
   type Draft,
 } from '../repositories/intake.ts';
+import { GraphVersionNotReadyError } from '../repositories/job.ts';
 import { getProject } from '../repositories/projects.ts';
 import { isObject } from '../util/is-object.ts';
 import { refusal, withValidation } from './common.ts';
@@ -218,56 +219,69 @@ export function registerIntake(app: FastifyInstance, db: Database): void {
   // malformed `actor` into the 400 every other route of this API answers with,
   // instead of letting the domain validator's message escape as a 500 (t139).
   app.post<IdParam>('/intake/:id/confirmations', async (request, reply) => {
-    return withValidation(reply, () => {
-      const draft = load(db, request.params.id);
-      if (draft === undefined) return unknownDraft(reply, request.params.id);
-      if (draft.status !== 'pending') return notPending(reply, draft);
+    try {
+      return await withValidation(reply, () => {
+        const draft = load(db, request.params.id);
+        if (draft === undefined) return unknownDraft(reply, request.params.id);
+        if (draft.status !== 'pending') return notPending(reply, draft);
 
-      // Before the class lookup, so that a draft of an undeclared project (an
-      // import, a restored dump) is told that, and not that its class is
-      // missing (t417, FR3). The code is a literal because
-      // `test/write-scope-guard.test.ts` sweeps this source for it.
-      if (getProject(db, draft.project_id) === undefined) {
-        return refusal(reply, 404, 'unknown_project', 'no project answers to this scope', {
-          project_id: draft.project_id,
+        // Before the class lookup, so that a draft of an undeclared project (an
+        // import, a restored dump) is told that, and not that its class is
+        // missing (t417, FR3). The code is a literal because
+        // `test/write-scope-guard.test.ts` sweeps this source for it.
+        if (getProject(db, draft.project_id) === undefined) {
+          return refusal(reply, 404, 'unknown_project', 'no project answers to this scope', {
+            project_id: draft.project_id,
+          });
+        }
+
+        // The pointer is read HERE, at confirmation time, and not when the draft was
+        // opened: between proposing a breakdown and accepting it the class may have
+        // gained a version, and the travellers belong to the one that holds now.
+        // Both reads are of the draft's own project (D25), with no fallback.
+        const graph = getClassBase(db, draft.class, draft.project_id);
+        const version =
+          graph?.current_version_id === null || graph?.current_version_id === undefined
+            ? undefined
+            : getVersion(db, graph.current_version_id, draft.project_id);
+        if (graph === undefined || version === undefined) {
+          return refusal(
+            reply,
+            404,
+            'unknown_graph',
+            `class "${draft.class}" has no graph version in force`,
+            { class: draft.class, project_id: draft.project_id },
+          );
+        }
+
+        // `actor` is the EVENT envelope's actor, checked by `validateEvent`
+        // inside `confirmDraft` (t226, FR2; English since t227). What comes back
+        // is what `/v1` publishes, with nothing in between (t286).
+        const body = isObject(request.body) ? request.body : {};
+        const confirmation = confirmDraft(db, {
+          draft,
+          initial_node: version.snapshot.initial_node,
+          graph_version_id: version.id,
+          actor: resolveActor(body.actor, INTAKE_ACTOR),
         });
-      }
 
-      // The pointer is read HERE, at confirmation time, and not when the draft was
-      // opened: between proposing a breakdown and accepting it the class may have
-      // gained a version, and the travellers belong to the one that holds now.
-      // Both reads are of the draft's own project (D25), with no fallback.
-      const graph = getClassBase(db, draft.class, draft.project_id);
-      const version =
-        graph?.current_version_id === null || graph?.current_version_id === undefined
-          ? undefined
-          : getVersion(db, graph.current_version_id, draft.project_id);
-      if (graph === undefined || version === undefined) {
-        return refusal(
-          reply,
-          404,
-          'unknown_graph',
-          `class "${draft.class}" has no graph version in force`,
-          { class: draft.class, project_id: draft.project_id },
-        );
-      }
-
-      // `actor` is the EVENT envelope's actor, checked by `validateEvent`
-      // inside `confirmDraft` (t226, FR2; English since t227). What comes back
-      // is what `/v1` publishes, with nothing in between (t286).
-      const body = isObject(request.body) ? request.body : {};
-      const confirmation = confirmDraft(db, {
-        draft,
-        initial_node: version.snapshot.initial_node,
-        graph_version_id: version.id,
-        actor: resolveActor(body.actor, INTAKE_ACTOR),
+        reply.code(201);
+        // Named key by key rather than returned whole: `Confirmation` is a return
+        // value and this is a response body, and a field added to the first should
+        // not reach `/v1` because nobody stopped it (t286).
+        return { draft: confirmation.draft, jobs: confirmation.jobs };
       });
-
-      reply.code(201);
-      // Named key by key rather than returned whole: `Confirmation` is a return
-      // value and this is a response body, and a field added to the first should
-      // not reach `/v1` because nobody stopped it (t286).
-      return { draft: confirmation.draft, jobs: confirmation.jobs };
-    });
+    } catch (error) {
+      // `createJob` is the only gate on a version that is not `checked` (t283);
+      // this answers its refusal as `POST /v1/jobs` does, and `confirmDraft`'s
+      // transaction has already rolled back. The codes are literals rather than
+      // `error.code` because `test/spec-intake-http-codes.test.ts` resolves the
+      // spec's table against them.
+      if (!(error instanceof GraphVersionNotReadyError)) throw error;
+      const context = { graph_version_id: error.graphVersionId, contracts: error.contracts };
+      return error.code === 'graph_version_unchecked'
+        ? refusal(reply, 409, 'graph_version_unchecked', error.message, context)
+        : refusal(reply, 409, 'graph_version_contracts_failed', error.message, context);
+    }
   });
 }

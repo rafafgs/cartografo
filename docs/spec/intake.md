@@ -118,7 +118,12 @@ traversal that confuses the two rejects precisely the shape a real batch has.
    travellers belong to the one that holds now. Both are read in the draft's
    project ([D25](../../DECISIONS.md)): a class or a version that project does
    not hold is `404 unknown_graph`, even when the default project has it, and the
-   draft stays `pending`.
+   draft stays `pending`. A version in force that is not `checked`
+   ([the contract check](graph.md)) refuses the confirmation too, with
+   `409 graph_version_unchecked` or `409 graph_version_contracts_failed` and the
+   body `POST /v1/jobs` answers for that version: nothing is written and the
+   draft stays `pending`, to be confirmed once the class's current version is
+   `checked`.
 2. **It creates one `job` per item**, all at the `no_inicial` of the version in
    force, all with its `graph_version_id` and with the draft's
    `project_id`/`execution_id`. Every creation writes `job.created`.
@@ -234,7 +239,7 @@ Registered in [`routes/intake.ts`](../../packages/core/src/routes/intake.ts)
 | `GET /v1/intake/:id` | `200 {draft}` | `404 unknown_draft` |
 | `PATCH /v1/intake/:id` | `200 {draft}` | `404` · `409 draft_not_pending` · `400 invalid_items` |
 | `POST /v1/intake/:id/discards` | `200 {draft}` | `404` · `409 draft_not_pending` |
-| `POST /v1/intake/:id/confirmations` | `201 {draft, jobs}` | `404` · `409 draft_not_pending` · `404 unknown_project` · `404 unknown_graph` · `400 validation_failed` |
+| `POST /v1/intake/:id/confirmations` | `201 {draft, jobs}` | `404` · `409 draft_not_pending` · `404 unknown_project` · `404 unknown_graph` · `409 graph_version_unchecked` · `409 graph_version_contracts_failed` · `400 validation_failed` |
 
 A listing is always of **one** project: `GET /v1/intake` with `project_id`
 absent or empty lists the drafts of project `1`, and `status` and `class` filter

@@ -156,6 +156,12 @@ release.
 
 ### Fixed
 
+- Confirming an intake draft over a class whose current version is not `checked`
+  answers `409 graph_version_unchecked` or
+  `409 graph_version_contracts_failed`, with the same body as `POST /v1/jobs`,
+  instead of `500 internal_error`. Nothing is created and the draft stays
+  `pending`.
+
 - Intake works outside project 1. `POST /v1/intake` and the confirmation look
   the draft's class and version up in the draft's own project, not in the default
   one, and a `404 unknown_graph` now carries the `project_id` it looked in. A

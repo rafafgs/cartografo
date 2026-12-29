@@ -19,7 +19,8 @@
 
 /**
  * Every `GET` of the control plane that answers `404 unknown_project` to a
- * project nothing owns — that is, every one that calls `requireProject`.
+ * project nothing owns — the ones that call `requireProject`, and `GET /intake`,
+ * which writes the same refusal itself.
  *
  * Written as OpenAPI paths, without the `/v1` prefix, so the test that derives
  * the same list from `/openapi.json` compares like with like.
@@ -41,6 +42,7 @@ export const PROJECT_SCOPED_READS: readonly string[] = Object.freeze([
   'GET /hook-secrets',
   'GET /input-requests',
   'GET /input-requests/{id}/precedents',
+  'GET /intake',
   'GET /jobs',
   'GET /jobs/{id}',
   'GET /jobs/{id}/artifacts',

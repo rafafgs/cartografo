@@ -115,7 +115,10 @@ traversal that confuses the two rejects precisely the shape a real batch has.
 1. **It rereads the class's current pointer.** The route resolves
    `getClassBase` → `getVersion` at confirmation time, not at proposal time:
    between proposing and accepting, the class may have gained a version, and the
-   travellers belong to the one that holds now.
+   travellers belong to the one that holds now. Both are read in the draft's
+   project ([D25](../../DECISIONS.md)): a class or a version that project does
+   not hold is `404 unknown_graph`, even when the default project has it, and the
+   draft stays `pending`.
 2. **It creates one `job` per item**, all at the `no_inicial` of the version in
    force, all with its `graph_version_id` and with the draft's
    `project_id`/`execution_id`. Every creation writes `job.created`.
@@ -226,12 +229,18 @@ Registered in [`routes/intake.ts`](../../packages/core/src/routes/intake.ts)
 
 | Route | Response | Errors |
 |---|---|---|
-| `POST /v1/intake` | `201 {draft}` | `400 missing_required_field` (no `class`/`request`) · `404 unknown_graph` · `400 invalid_items` |
-| `GET /v1/intake` | `200 {drafts}` | filters `status`, `class`, `project_id` |
+| `POST /v1/intake` | `201 {draft}` | `400 missing_required_field` (no `class`/`request`) · `404 unknown_project` · `404 unknown_graph` · `400 invalid_items` |
+| `GET /v1/intake` | `200 {drafts}` · `404 unknown_project` | filters `status`, `class`, `project_id` |
 | `GET /v1/intake/:id` | `200 {draft}` | `404 unknown_draft` |
 | `PATCH /v1/intake/:id` | `200 {draft}` | `404` · `409 draft_not_pending` · `400 invalid_items` |
 | `POST /v1/intake/:id/discards` | `200 {draft}` | `404` · `409 draft_not_pending` |
-| `POST /v1/intake/:id/confirmations` | `201 {draft, jobs}` | `404` · `409 draft_not_pending` · `404 unknown_graph` · `400 validation_failed` |
+| `POST /v1/intake/:id/confirmations` | `201 {draft, jobs}` | `404` · `409 draft_not_pending` · `404 unknown_project` · `404 unknown_graph` · `400 validation_failed` |
+
+A listing is always of **one** project: `GET /v1/intake` with `project_id`
+absent or empty lists the drafts of project `1`, and `status` and `class` filter
+within the project. A project nobody declared is `404 unknown_project`, never an
+empty list. The routes that name a draft by id take no `project_id`: the draft
+carries its own.
 
 The codes, the keys and the filters above are English
 ([the glossary](glossary-wire.md) §1.4), and this table only found that out in

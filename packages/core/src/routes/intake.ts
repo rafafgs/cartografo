@@ -36,7 +36,6 @@ import type { Database } from '../db/connection.ts';
 import { validateItems } from '../domain/intake.ts';
 import { DEFAULT_PROJECT, resolveActor } from '../repositories/common.ts';
 import { getClassBase, getVersion } from '../repositories/graphs.ts';
-import { UnknownProjectError } from '../repositories/job.ts';
 import {
   amendDraft,
   confirmDraft,
@@ -105,28 +104,9 @@ export function registerIntake(app: FastifyInstance, db: Database): void {
       });
     }
 
-    // The class has to name a lineage that already exists: suggesting a class by
-    // similarity (D8) and graph variants (D13) are out of scope, so without an
-    // exact match there is no entry node to be born on.
-    const graph = getClassBase(db, body.class);
-    if (graph === undefined) {
-      return refusal(reply, 404, 'unknown_graph', `class "${body.class}" has no base graph registered`, {
-        class: body.class,
-      });
-    }
-
-    const report = validateItems(body.items);
-    if (!report.valid) {
-      return refusal(reply, 400, 'invalid_items', undefined, { problems: report.problems });
-    }
-
     const projectId = body.project_id;
     if (projectId !== undefined && projectId !== null && !Number.isInteger(projectId)) {
       return refusal(reply, 400, 'invalid_field', '"project_id" has to be an integer');
-    }
-    const executionId = body.execution_id;
-    if (executionId !== undefined && executionId !== null && !Number.isInteger(executionId)) {
-      return refusal(reply, 400, 'invalid_field', '"execution_id" has to be an integer');
     }
 
     // The scope has to name a project that EXISTS (t417, FR4), and the check is
@@ -139,6 +119,26 @@ export function registerIntake(app: FastifyInstance, db: Database): void {
       return refusal(reply, 404, 'unknown_project', 'no project answers to this scope', {
         project_id: scope,
       });
+    }
+
+    // The class has to name a lineage that already exists IN THE DRAFT'S PROJECT
+    // (D25): suggesting a class by similarity (D8) and graph variants (D13) are
+    // out of scope, so without an exact match there is no entry node to be born on.
+    const graph = getClassBase(db, body.class, scope);
+    if (graph === undefined) {
+      return refusal(reply, 404, 'unknown_graph', `class "${body.class}" has no base graph registered`, {
+        class: body.class,
+        project_id: scope,
+      });
+    }
+
+    const report = validateItems(body.items);
+    if (!report.valid) {
+      return refusal(reply, 400, 'invalid_items', undefined, { problems: report.problems });
+    }
+    const executionId = body.execution_id;
+    if (executionId !== undefined && executionId !== null && !Number.isInteger(executionId)) {
+      return refusal(reply, 400, 'invalid_field', '"execution_id" has to be an integer');
     }
 
     const created = createDraft(db, {
@@ -156,12 +156,19 @@ export function registerIntake(app: FastifyInstance, db: Database): void {
   app.get('/intake', async (request, reply) => {
     const query = (request.query ?? {}) as Record<string, string | undefined>;
 
-    let projectId: number | undefined;
+    // A listing is of exactly one project (D25), the default one when none is
+    // named, and a project nobody declared is refused rather than shown empty.
+    let projectId = DEFAULT_PROJECT;
     if (query.project_id !== undefined && query.project_id !== '') {
       projectId = Number(query.project_id);
       if (!Number.isInteger(projectId)) {
         return refusal(reply, 400, 'invalid_field', '"project_id" has to be an integer');
       }
+    }
+    if (getProject(db, projectId) === undefined) {
+      return refusal(reply, 404, 'unknown_project', 'no project answers to this scope', {
+        project_id: projectId,
+      });
     }
 
     const status =
@@ -211,64 +218,56 @@ export function registerIntake(app: FastifyInstance, db: Database): void {
   // malformed `actor` into the 400 every other route of this API answers with,
   // instead of letting the domain validator's message escape as a 500 (t139).
   app.post<IdParam>('/intake/:id/confirmations', async (request, reply) => {
-    try {
-      return await withValidation(reply, () => {
-        const draft = load(db, request.params.id);
-        if (draft === undefined) return unknownDraft(reply, request.params.id);
-        if (draft.status !== 'pending') return notPending(reply, draft);
+    return withValidation(reply, () => {
+      const draft = load(db, request.params.id);
+      if (draft === undefined) return unknownDraft(reply, request.params.id);
+      if (draft.status !== 'pending') return notPending(reply, draft);
 
-        // The pointer is read HERE, at confirmation time, and not when the draft was
-        // opened: between proposing a breakdown and accepting it the class may have
-        // gained a version, and the travellers belong to the one that holds now.
-        const graph = getClassBase(db, draft.class);
-        const version =
-          graph?.current_version_id === null || graph?.current_version_id === undefined
-            ? undefined
-            : getVersion(db, graph.current_version_id);
-        if (graph === undefined || version === undefined) {
-          return refusal(
-            reply,
-            404,
-            'unknown_graph',
-            `class "${draft.class}" has no graph version in force`,
-            { class: draft.class },
-          );
-        }
-
-        // `actor` is the EVENT envelope's actor, checked by `validateEvent`
-        // inside `confirmDraft` (t226, FR2; English since t227). What comes back
-        // is what `/v1` publishes, with nothing in between (t286).
-        const body = isObject(request.body) ? request.body : {};
-        const confirmation = confirmDraft(db, {
-          draft,
-          initial_node: version.snapshot.initial_node,
-          graph_version_id: version.id,
-          actor: resolveActor(body.actor, INTAKE_ACTOR),
-        });
-
-        reply.code(201);
-        // Named key by key rather than returned whole: `Confirmation` is a return
-        // value and this is a response body, and a field added to the first should
-        // not reach `/v1` because nobody stopped it (t286).
-        return { draft: confirmation.draft, jobs: confirmation.jobs };
-      });
-    } catch (error) {
-      // `createJob` refuses a draft whose project no longer answers to anything
-      // (t417, FR3). Since FR4 this branch is reachable only for a draft that
-      // predates this ticket — an import, a restored dump — and the `0031`
-      // migration repairs those, so in practice it is unreachable and answered
-      // anyway: the same posture `routes/examples.ts` takes with its own
-      // `class_already_registered`. What it must never be is a raw 500.
-      if (error instanceof UnknownProjectError) {
-        // The code is spelled out rather than read off `error.code`, which
-        // holds the same value: `test/write-scope-guard.test.ts` sweeps this
-        // source for the literal, and a route that hides its answer behind a
-        // property is a route the guard cannot vouch for.
+      // Before the class lookup, so that a draft of an undeclared project (an
+      // import, a restored dump) is told that, and not that its class is
+      // missing (t417, FR3). The code is a literal because
+      // `test/write-scope-guard.test.ts` sweeps this source for it.
+      if (getProject(db, draft.project_id) === undefined) {
         return refusal(reply, 404, 'unknown_project', 'no project answers to this scope', {
-          project_id: error.projectId,
+          project_id: draft.project_id,
         });
       }
-      throw error;
-    }
+
+      // The pointer is read HERE, at confirmation time, and not when the draft was
+      // opened: between proposing a breakdown and accepting it the class may have
+      // gained a version, and the travellers belong to the one that holds now.
+      // Both reads are of the draft's own project (D25), with no fallback.
+      const graph = getClassBase(db, draft.class, draft.project_id);
+      const version =
+        graph?.current_version_id === null || graph?.current_version_id === undefined
+          ? undefined
+          : getVersion(db, graph.current_version_id, draft.project_id);
+      if (graph === undefined || version === undefined) {
+        return refusal(
+          reply,
+          404,
+          'unknown_graph',
+          `class "${draft.class}" has no graph version in force`,
+          { class: draft.class, project_id: draft.project_id },
+        );
+      }
+
+      // `actor` is the EVENT envelope's actor, checked by `validateEvent`
+      // inside `confirmDraft` (t226, FR2; English since t227). What comes back
+      // is what `/v1` publishes, with nothing in between (t286).
+      const body = isObject(request.body) ? request.body : {};
+      const confirmation = confirmDraft(db, {
+        draft,
+        initial_node: version.snapshot.initial_node,
+        graph_version_id: version.id,
+        actor: resolveActor(body.actor, INTAKE_ACTOR),
+      });
+
+      reply.code(201);
+      // Named key by key rather than returned whole: `Confirmation` is a return
+      // value and this is a response body, and a field added to the first should
+      // not reach `/v1` because nobody stopped it (t286).
+      return { draft: confirmation.draft, jobs: confirmation.jobs };
+    });
   });
 }

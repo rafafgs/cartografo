@@ -19,13 +19,8 @@
  * 1. **A scoped query called with the WRONG project.** This is a SQL-level
  *    sweep: `getVersion(db, id)` reads `WHERE project_id = ?` and is green here
  *    even when the caller let the parameter default to project 1. The known
- *    instances that remain are `repositories/intake.ts`'s `listDrafts`, whose
- *    `DraftFilter.project_id` `routes/intake.ts` does now thread off the wire
- *    (t417) but never defaults, so `GET /v1/intake` with no `?project_id=`
- *    still lists every project's drafts together; the class reads of
- *    `routes/intake.ts`, which look a draft's class and version up in the
- *    default project; and `enqueueHookDeliveries`, which reads a job's graph
- *    version and hook secret with no project.
+ *    instance that remains is `enqueueHookDeliveries`, which reads a job's
+ *    graph version and hook secret with no project.
  * 2. **A route that never passes the scope its repository accepts.** Same
  *    reason, one level up. `test/partition-isolation.test.ts` is the gate for
  *    that half: it is behavioural, it goes through the API, and it is where a

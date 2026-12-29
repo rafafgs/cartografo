@@ -156,6 +156,16 @@ release.
 
 ### Fixed
 
+- Intake works outside project 1. `POST /v1/intake` and the confirmation look
+  the draft's class and version up in the draft's own project, not in the default
+  one, and a `404 unknown_graph` now carries the `project_id` it looked in. A
+  pending draft that was accepted only because project 1 had its class is refused
+  until the class is registered in its own project.
+
+- `GET /v1/intake` without `project_id` no longer lists every project's drafts:
+  it lists those of project 1, and an undeclared `project_id` is a
+  `404 unknown_project` instead of an empty list.
+
 - A session's report is checked against the skill pinned in its own job's
   project. For a job outside the default project the report was accepted
   unchecked, or judged by the default project's skill of the same `(id,

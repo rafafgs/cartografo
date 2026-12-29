@@ -147,6 +147,11 @@ function matches(hook: unknown, occurrence: HookOccurrence): hook is GraphHook {
  * hook failure never blocks the traversal" true by construction and not by a
  * `try/catch` somebody has to remember.
  *
+ * The graph version and each `secret_ref` are read in the job's own project,
+ * `occurrence.project_id`, since both are stored per project (D25). There is no
+ * fallback to the default project: its secret of the same name is another
+ * project's key.
+ *
  * A job with no `graph_version_id`, a version id that no longer resolves, a
  * snapshot with no `hooks` key and — since t194 — a `secret_ref` that names no
  * live secret are all the same answer: zero rows, no error. The first two are
@@ -168,7 +173,7 @@ export function enqueueHookDeliveries(
 ): number {
   if (occurrence.graph_version_id === null) return 0;
 
-  const version = getVersion(db, occurrence.graph_version_id);
+  const version = getVersion(db, occurrence.graph_version_id, occurrence.project_id);
   if (version === undefined) return 0;
 
   const declared: unknown = version.snapshot.hooks;
@@ -193,7 +198,7 @@ export function enqueueHookDeliveries(
     // here, next to the `url` the row copies, because the two answer the same
     // question — "what did this hook mean when it fired?" — and a delivery in
     // flight has to finish against that answer and not against today's.
-    const secret = resolveHookSecret(db, hook.destination.secret_ref);
+    const secret = resolveHookSecret(db, hook.destination.secret_ref, occurrence.project_id);
     if (secret === undefined) continue;
 
     created += statement.run(

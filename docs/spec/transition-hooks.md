@@ -194,6 +194,11 @@ was born, never against the one that would hold today. It is the same instant an
 the same reason for both: only the SOURCE of the key moved, the semantics
 of the delivery row's `secret` column are what they always were.
 
+Both the graph version and the `secret_ref` are read in the job's own project,
+with no fallback to the default project: a secret registered only there, or
+revoked in the job's project, is not borrowed. Register the key in the job's
+project (`project_id` in the body of the `PUT` of §2.1).
+
 If the job has no `graph_version_id`, if the version cited does not resolve, if
 its snapshot has no `hooks`, or if a hook's `secret_ref` matches no live secret,
 the result is the same: zero deliveries, zero errors. The last case is that of

@@ -18,9 +18,8 @@
  *
  * 1. **A scoped query called with the WRONG project.** This is a SQL-level
  *    sweep: `getVersion(db, id)` reads `WHERE project_id = ?` and is green here
- *    even when the caller let the parameter default to project 1. The known
- *    instance that remains is `enqueueHookDeliveries`, which reads a job's
- *    graph version and hook secret with no project.
+ *    even when the caller let the parameter default to project 1. No known
+ *    instance remains.
  * 2. **A route that never passes the scope its repository accepts.** Same
  *    reason, one level up. `test/partition-isolation.test.ts` is the gate for
  *    that half: it is behavioural, it goes through the API, and it is where a

@@ -166,6 +166,12 @@ release.
   it lists those of project 1, and an undeclared `project_id` is a
   `404 unknown_project` instead of an empty list.
 
+- Hooks of jobs outside the default project now fire, and are signed with that
+  project's secret. The graph version and the `secret_ref` used to be read in
+  project 1, so such a hook usually never fired, or was signed with project 1's
+  key. Register the secret in the job's project: there is no fallback to the
+  default one, and expect outbound calls that were not made before.
+
 - A session's report is checked against the skill pinned in its own job's
   project. For a job outside the default project the report was accepted
   unchecked, or judged by the default project's skill of the same `(id,
